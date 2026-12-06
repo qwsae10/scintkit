@@ -85,8 +85,22 @@ dropped. GLONASS records without a slot number are also dropped.
 
 A channel is treated as missing in a row when its carrier-to-noise density
 ratio, carrier phase, or pseudorange is zero, or when the satellite does not
-transmit a signal on that channel. Pseudoranges outside 18,000 to 45,000 km
-are set to missing.
+transmit a signal on that channel. A recorded pseudorange is the geometric
+range plus the receiver clock bias times the speed of light. Geometric ranges
+of GNSS satellites lie between about 17,100 km (Galileo E14 and E18, in
+eccentric orbits, overhead at perigee; GLONASS overhead is 19,100 km) and
+41,700 km (geostationary satellites at the horizon). ScintPi 3 clocks run from
+about -29 to +21 ms before the receiver resets them, which moves every
+pseudorange of an epoch by -8,700 to +6,300 km. The clock bias estimated from
+the GPS pseudoranges (Section 2) is therefore subtracted before a pseudorange
+is tested against 16,500 to 45,000 km, and a pseudorange outside that range is
+set to missing. Where no clock bias is available, the test allows any bias up
+to 50 ms, that is 1,500 to 60,000 km. Before December 2026 the limits were
+18,000 to 45,000 km on the recorded value, which removed most pseudoranges of a
+receiver whose clock was 15 ms or more behind and those of E14 and E18 near
+perigee. Pseudoranges are stored as recorded, with the clock bias. The TEC uses
+the difference of two pseudoranges of the same epoch, in which the clock bias
+cancels.
 
 For ScintPi 4, the signal names are provided by the receiver. Channels 1, 2,
 and 3 hold L1 C/A, L2C, and L5 for GPS, E1, E5a, and E5b for Galileo, B1I, B3I,

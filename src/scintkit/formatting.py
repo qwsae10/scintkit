@@ -14,15 +14,36 @@ from scintkit.constants import (
     GLONASS_L2_STEP_MHZ,
     PSEUDORANGE_MAX_M,
     PSEUDORANGE_MIN_M,
+    RECEIVER_CLOCK_MAX_S,
     RINEX_PREFIX,
     RINEX_SVID_OFFSET,
     SIGNALS,
+    SPEED_OF_LIGHT,
 )
 
 logger = logging.getLogger(__name__)
 
 SATELLITE_COLUMNS = ["cons", "prn", "sig_1", "freq_1", "sig_2", "freq_2"]
+
 SIGNAL_COLUMNS = ["sig_1", "freq_1", "sig_2", "freq_2"]
+
+
+def plausible_ranges(df, column):
+    """True where ``column`` (m) can be a recorded pseudorange: a geometric range plus c times the clock bias.
+
+    With the receiver clock bias of each row (``clock_bias``, s, from
+    timing.fix_epochs) the range minus that bias must lie within
+    PSEUDORANGE_MIN_M-PSEUDORANGE_MAX_M; the bias estimate (about 2 ms, 600 km)
+    fits inside their margins. Rows without it allow any bias up to
+    RECEIVER_CLOCK_MAX_S, i.e. 1,500-60,000 km.
+    """
+    rng = df[column].to_numpy(dtype=float)
+    bias = df["clock_bias"].to_numpy(dtype=float) if "clock_bias" in df.columns else np.full(len(df), np.nan)
+    known = np.isfinite(bias)
+    lo = np.where(known, PSEUDORANGE_MIN_M, PSEUDORANGE_MIN_M - SPEED_OF_LIGHT * RECEIVER_CLOCK_MAX_S)
+    hi = np.where(known, PSEUDORANGE_MAX_M, PSEUDORANGE_MAX_M + SPEED_OF_LIGHT * RECEIVER_CLOCK_MAX_S)
+    geometric = rng - SPEED_OF_LIGHT * np.where(known, bias, 0.0)
+    return (geometric >= lo) & (geometric <= hi)
 
 
 def channels(df):
@@ -50,8 +71,10 @@ def format_lvl0(df):
 
     Signals and frequencies already in the file (ScintPi 4) are kept; otherwise
     they come from the ScintPi 3 table. A channel is absent in a row (snr, cph,
-    rng -> NaN) when it has no signal or any of its snr, cph, rng is 0;
-    pseudoranges outside 1.8e7-4.5e7 m are NaN. Keeps row order; returns a fresh RangeIndex.
+    rng -> NaN) when it has no signal or any of its snr, cph, rng is 0; a
+    pseudorange that cannot be a geometric range plus the receiver clock bias is
+    NaN (``plausible_ranges``). Ranges are kept as recorded, clock bias included.
+    Keeps row order; returns a fresh RangeIndex.
     """
     known = df["cons"].isin(list(CONSTELLATIONS))
     if not known.all():
@@ -74,7 +97,7 @@ def format_lvl0(df):
         absent = df[f"sig_{i}"].isna() | snr.eq(0) | cph.eq(0) | rng.eq(0)
         df[f"snr{i}"] = snr.astype(np.float32).mask(absent)
         df[f"cph{i}"] = cph.astype(float).mask(absent)
-        df[f"rng{i}"] = rng.astype(float).mask(absent | ~rng.between(PSEUDORANGE_MIN_M, PSEUDORANGE_MAX_M))
+        df[f"rng{i}"] = rng.astype(float).mask(absent | ~plausible_ranges(df, f"rng{i}"))
     return df
 
 

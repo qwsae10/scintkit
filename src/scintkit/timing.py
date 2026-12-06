@@ -131,8 +131,7 @@ def receiver_clock(df, epoch):
     sin_el = np.sin(np.radians(elev[use]))
     geometric = np.sqrt(GPS_ORBIT_RADIUS_M**2 - EARTH_RADIUS_M**2 * (1 - sin_el**2)) - EARTH_RADIUS_M * sin_el
     bias = (rng[use] - geometric) / SPEED_OF_LIGHT * 1e9
-    # PSEUDORANGE_MIN_M would drop the ranges of a receiver whose clock is 20 ms behind, so the
-    # plausibility test is on the bias instead
+    # the raw ranges come before format_lvl0, so the plausibility test is on the bias
     keep = np.abs(bias) < MAX_CLOCK_CORRECTION_S * 1e9
     if not keep.any():
         return None
@@ -294,7 +293,8 @@ def fix_epochs(df, fs):
     ``df`` must be in receiver row order. If the reconstruction cannot be
     trusted the raw times are kept and a warning is logged. GPS pseudoranges
     (``rng1``, ``elev``), when present, give the receiver clock bias, which is
-    taken off the stamps of epochs placed by row order (see ``receiver_clock``).
+    taken off the stamps of epochs placed by row order (see ``receiver_clock``)
+    and added as ``clock_bias`` (s) for formatting.format_lvl0's range test.
     """
     df = df.reset_index(drop=True)
     epoch = receiver_epochs(df)
@@ -302,6 +302,8 @@ def fix_epochs(df, fs):
     starts = np.r_[0, np.flatnonzero(np.diff(epoch)) + 1]
     raw = df["datetime"].to_numpy("datetime64[ns]").astype(np.int64)[starts]
     clock = receiver_clock(df, epoch)
+    if clock is not None:
+        df["clock_bias"] = clock[epoch] / 1e9
     try:
         unwrapped = unwrap_weeks(raw)
         fixed, fallback = grid_times(unwrapped, fs, clock)

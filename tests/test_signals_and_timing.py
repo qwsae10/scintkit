@@ -38,6 +38,47 @@ def test_absent_channels_and_bad_pseudoranges_become_nan():
     assert np.isnan(df["rng1"].iloc[4])
 
 
+def _ranges_with_clock(bias_s, elev=(15.0, 45.0, 85.0)):
+    """GPS ScintPi 3 rows whose pseudoranges are the geometric range at each elevation plus c * bias."""
+    sin_el = np.sin(np.radians(np.asarray(elev)))
+    geometric = np.sqrt(26_560e3**2 - 6_371e3**2 * (1 - sin_el**2)) - 6_371e3 * sin_el
+    rows = [_row(0, k + 1, rng1=r + 299792458.0 * bias_s, rng2=r + 299792458.0 * bias_s + 5.0)
+            for k, r in enumerate(geometric)]
+    return pd.DataFrame(rows)
+
+
+@pytest.mark.parametrize("bias_ms", [-22.0, -29.0, 21.0])
+def test_pseudoranges_of_a_receiver_clock_off_by_tens_of_ms_are_kept(bias_ms):
+    # 22 ms behind takes 6,600 km off every range: overhead GPS satellites read about 13,600 km, below the
+    # 18,000 km that the old test required.
+    df = _ranges_with_clock(bias_ms / 1e3)
+    out = format_lvl0(df)
+    assert out[["rng1", "rng2"]].notna().all().all()
+    assert np.array_equal(out["rng1"].to_numpy(), df["rng1"].to_numpy())  # stored as recorded, bias included
+
+
+def test_garbage_pseudoranges_are_still_dropped():
+    df = pd.DataFrame([_row(0, 1, rng1=3.2e8), _row(0, 2, rng1=1.0e3), _row(0, 3, rng1=-2.0e7),
+                       _row(0, 4, rng1=7.0e7, rng2=1.0e6)])
+    out = format_lvl0(df)
+    assert out["rng1"].isna().all()
+    assert out["rng2"].isna().tolist() == [False, False, False, True]
+
+
+def test_scintpi4_pseudoranges_are_unchanged():
+    # ScintPi 4 (Septentrio) frames carry their own signals and a clock bias below 1 ms.
+    df = _ranges_with_clock(0.0004)
+    for name, value in (("snr3", 40), ("cph3", 1.1e8), ("rng3", 0.0)):
+        df[name] = value
+    df["rng3"] = df["rng1"] + 7.0
+    df["sig_1"], df["freq_1"] = "GPS_L1CA", 1575.42
+    df["sig_2"], df["freq_2"] = "GPS_L2C", 1227.60
+    df["sig_3"], df["freq_3"] = "GPS_L5", 1176.45
+    out = format_lvl0(df)
+    for i in (1, 2, 3):
+        assert np.array_equal(out[f"rng{i}"].to_numpy(), df[f"rng{i}"].to_numpy())
+
+
 def _synthetic(fs, seconds=5, n_sats=4, start="2024-01-01"):
     times = pd.Timestamp(start) + pd.to_timedelta(np.arange(int(seconds * fs)) / fs, unit="s")
     return pd.DataFrame({
@@ -169,6 +210,20 @@ def test_outages_a_few_epochs_apart_are_skipped_at_face_value():
     times = fixed.groupby("epoch")["datetime"].first()
     assert times.is_unique and times.is_monotonic_increasing
     assert (times.to_numpy() == true).all()
+
+
+def test_ranges_are_tested_with_the_clock_from_fix_epochs():
+    # The clock from the pseudoranges (fix_epochs) is taken off before the geometric-range test: a receiver
+    # 22 ms behind keeps every range, while a range that is implausible for that clock is dropped.
+    k = np.arange(1200)
+    df, _ = _float32_stamped(SATURDAY_0200 + k / 20, -22.0, ranges=True)
+    df = df.assign(snr1=40, snr2=40, cph1=1e8, cph2=8e7, rng2=df["rng1"] + 5.0)
+    df.loc[df["svid"] == 2, "rng2"] = 8.0e6  # with a -22 ms clock: a geometric range of 14,600 km, below any satellite
+    out = format_lvl0(fix_epochs(df, 20))
+    assert np.allclose(out["clock_bias"], -0.022, atol=0.003)
+    assert out["rng1"].notna().all()
+    assert out.loc[out["svid"] != 2, "rng2"].notna().all() and out.loc[out["svid"] == 2, "rng2"].isna().all()
+    assert np.array_equal(out["rng1"].to_numpy(), df["rng1"].to_numpy())
 
 
 def test_untrusted_reconstruction_keeps_raw_times(caplog):

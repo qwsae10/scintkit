@@ -39,7 +39,13 @@ GLONASS_L2_MHZ, GLONASS_L2_STEP_MHZ = 1246.0, 0.4375
 
 L1_FREQUENCY_MHZ = 1575.42
 
-PSEUDORANGE_MIN_M, PSEUDORANGE_MAX_M = 1.8e7, 4.5e7  # plausible GNSS ranges
+# Geometric ranges of GNSS satellites, from Galileo E14 and E18 overhead at perigee (eccentric orbits,
+# 17,100 km; GLONASS overhead is 19,100 km) to geostationary at the horizon (41,700 km), with margins.
+# A recorded pseudorange also carries c times the receiver clock bias.
+PSEUDORANGE_MIN_M, PSEUDORANGE_MAX_M = 1.65e7, 4.5e7
+# Largest receiver clock bias allowed when it is not known: ScintPi 3 clocks run from about -29 to
+# +21 ms before the receiver resets them.
+RECEIVER_CLOCK_MAX_S = 0.05
 
 # --- lvl0 conversion --------------------------------------------------------
 
