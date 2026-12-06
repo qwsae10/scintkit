@@ -77,6 +77,100 @@ def test_collapsed_and_week_wrapped_epochs_get_distinct_times():
     assert (times.to_numpy() == true.to_numpy()).mean() > 0.9
 
 
+def _float32_stamped(tow, bias_ms, n_sats=3, ranges=False):
+    """Frame stamped like a ScintPi 3 file: float32 of the time of week (s) plus the receiver clock bias.
+
+    ``ranges`` adds GPS elevations and pseudoranges that carry the same bias (c times it) on top of the
+    geometric range, with a few hundred km of satellite-dependent error (orbit, satellite clock).
+    """
+    week = pd.Timestamp("2024-01-14")  # Sunday 00:00, start of a GPS week
+    bias_s = np.broadcast_to(np.asarray(bias_ms, dtype=float), np.shape(tow)) / 1e3
+    stamp = np.float32(tow + bias_s).astype(float)
+    df = pd.DataFrame({
+        "datetime": np.repeat(week + pd.to_timedelta(np.round(stamp * 1e9).astype(np.int64)), n_sats),
+        "cons": 0,
+        "svid": np.tile(np.arange(1, n_sats + 1), len(tow)),
+    })
+    if ranges:
+        elev = np.tile(np.linspace(25.0, 70.0, n_sats), len(tow))
+        sin_el = np.sin(np.radians(elev))
+        geometric = np.sqrt(26_560e3**2 - 6_371e3**2 * (1 - sin_el**2)) - 6_371e3 * sin_el
+        df["elev"] = elev
+        satellite_error = np.tile(np.linspace(-4e5, 3e5, n_sats), len(tow))  # m: orbit eccentricity, satellite clock
+        df["rng1"] = geometric + 299792458.0 * np.repeat(bias_s, n_sats) + satellite_error
+    return df, (week + pd.to_timedelta(np.round(tow * 1e9).astype(np.int64))).to_numpy()
+
+
+SATURDAY_0200 = 6 * 86400 + 2 * 3600  # float32 time-of-week steps are 62.5 ms from Saturday 01:37:50
+
+
+@pytest.mark.parametrize("bias_ms", [8.0, 17.0, -12.0])
+def test_clock_bias_late_in_the_week_does_not_delay_epochs(bias_ms):
+    # The stamp is receiver time, GPS time plus a clock bias of up to about 20 ms.
+    # With 62.5 ms steps some stamps then lie more than half a period late, and
+    # nearest-slot placement by row order used to push every later epoch 50 ms late.
+    df, true = _float32_stamped(SATURDAY_0200 + np.arange(6000) / 20, bias_ms)
+    fixed = fix_epochs(df, 20)
+    assert (fixed.groupby("epoch")["datetime"].first().to_numpy() == true).all()
+
+
+def test_clock_drift_and_reset_do_not_move_epochs():
+    k = np.arange(12000)
+    bias_ms = 6.0 + 2.0 * k / 72000 - 21.0 * (k >= 7000)  # 2 ms per hour, then the receiver resets its clock
+    df, true = _float32_stamped(SATURDAY_0200 + k / 20, bias_ms)
+    fixed = fix_epochs(df, 20)
+    assert (fixed.groupby("epoch")["datetime"].first().to_numpy() == true).all()
+
+
+def test_missing_epochs_keep_their_slots_when_placed_by_row_order():
+    # One lost epoch, two more a few seconds apart, and an 18 s outage, all under a clock bias.
+    k = np.setdiff1d(np.arange(12000), np.r_[2000, 5000, 5150, np.arange(8000, 8360)])
+    df, true = _float32_stamped(SATURDAY_0200 + k / 20, 8.0)
+    fixed = fix_epochs(df, 20)
+    times = fixed.groupby("epoch")["datetime"].first()
+    assert times.is_unique and times.is_monotonic_increasing
+    assert (times.to_numpy() == true).all()
+
+
+@pytest.mark.parametrize("bias_ms", [-22.0, -28.0, 28.0])
+def test_clock_bias_beyond_half_a_period_is_taken_from_the_pseudoranges(bias_ms):
+    # A bias between 18.75 and 31.25 ms puts the 62.5 ms stamps on the same lattice as a bias 50 ms
+    # away, so the stamps alone choose the wrong slot for a whole file (Campina Grande, 2024-09-21,
+    # receiver E). The pseudoranges carry the bias and settle it.
+    k = np.arange(6000)
+    df, true = _float32_stamped(SATURDAY_0200 + k / 20, bias_ms + 2.0 * k / 72000, ranges=True)
+    fixed = fix_epochs(df, 20)
+    assert (fixed.groupby("epoch")["datetime"].first().to_numpy() == true).all()
+
+
+def test_forward_clock_reset_near_half_a_period_is_not_a_missing_epoch():
+    # A clock drifting from -16 to -26 ms and reset by +24 ms (Campina Grande, receiver E, 2025-02-15 and
+    # 2024-03-09): the stamp offsets jump by half a period, which the stamps alone read as a lost epoch.
+    k = np.arange(12000)
+    bias_ms = -16.0 - 10.0 * k / 7000 + 24.0 * (k >= 7000)
+    df, true = _float32_stamped(SATURDAY_0200 + k / 20, bias_ms, ranges=True)
+    fixed = fix_epochs(df, 20)
+    assert (fixed.groupby("epoch")["datetime"].first().to_numpy() == true).all()
+
+
+def test_without_pseudoranges_the_first_slot_assumes_a_small_bias(caplog):
+    df, true = _float32_stamped(SATURDAY_0200 + np.arange(6000) / 20, 8.0)
+    fixed = fix_epochs(df, 20)
+    assert (fixed.groupby("epoch")["datetime"].first().to_numpy() == true).all()
+    assert "without GPS pseudoranges" in caplog.text
+
+
+def test_outages_a_few_epochs_apart_are_skipped_at_face_value():
+    # Two outages of 171 and 63 epochs with 4 epochs between them (Campina Grande, 2023-01-28, receiver W):
+    # one window of medians spans both, so without the face-value step both were skipped at the first one.
+    k = np.setdiff1d(np.arange(12000), np.r_[np.arange(3000, 3171), np.arange(3175, 3238)])
+    df, true = _float32_stamped(SATURDAY_0200 + k / 20, 8.0, ranges=True)
+    fixed = fix_epochs(df, 20)
+    times = fixed.groupby("epoch")["datetime"].first()
+    assert times.is_unique and times.is_monotonic_increasing
+    assert (times.to_numpy() == true).all()
+
+
 def test_untrusted_reconstruction_keeps_raw_times(caplog):
     df = _synthetic(20, seconds=2)
     df.loc[df.index[-4:], "datetime"] -= pd.Timedelta(hours=1)  # time runs backwards

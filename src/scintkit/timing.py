@@ -10,7 +10,21 @@ import logging
 import numpy as np
 import pandas as pd
 
-from scintkit.constants import MAX_CLOCK_CORRECTION_S, MIN_MODAL_FRACTION
+from scintkit.constants import (
+    CLOCK_ELEVATION_MASK_DEG,
+    CLOCK_ERROR_S,
+    CLOCK_FIT_MIN_SHARE,
+    EARTH_RADIUS_M,
+    FACE_VALUE_GAP_MARGIN_S,
+    FLOAT32_TOW_MAX_ERROR_S,
+    GPS_ORBIT_RADIUS_M,
+    MAX_CLOCK_CORRECTION_S,
+    MAX_GAP_PASSES,
+    MIN_MODAL_FRACTION,
+    ROW_ORDER_MIN_SIDE_EPOCHS,
+    ROW_ORDER_WINDOW_EPOCHS,
+    SPEED_OF_LIGHT,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -98,11 +112,172 @@ def _grid_slots(times, period):
     return slots
 
 
-def grid_times(times, fs):
+def receiver_clock(df, epoch):
+    """Receiver clock bias (ns) of every receiver epoch from the GPS pseudoranges; None if the frame has none.
+
+    A ScintPi 3 stamp is receiver time, GPS time plus the clock bias, and the
+    pseudoranges carry the same bias times c. Subtracting a geometric range from
+    each satellite's recorded elevation (circular GPS orbit, spherical Earth)
+    leaves the bias to about 2 ms, the per-epoch median over satellites above
+    CLOCK_ELEVATION_MASK_DEG. That is far inside the 25 ms that separates two
+    20 Hz slots, which the stamps alone cannot tell apart once the bias passes
+    half a period. Epochs without GPS pseudoranges are interpolated.
+    """
+    if not {"rng1", "elev", "cons"} <= set(df.columns):
+        return None
+    rng = df["rng1"].to_numpy(dtype=float)
+    elev = df["elev"].to_numpy(dtype=float)
+    use = (df["cons"].to_numpy() == 0) & (elev >= CLOCK_ELEVATION_MASK_DEG) & (elev < 90) & (rng > 0)
+    sin_el = np.sin(np.radians(elev[use]))
+    geometric = np.sqrt(GPS_ORBIT_RADIUS_M**2 - EARTH_RADIUS_M**2 * (1 - sin_el**2)) - EARTH_RADIUS_M * sin_el
+    bias = (rng[use] - geometric) / SPEED_OF_LIGHT * 1e9
+    # PSEUDORANGE_MIN_M would drop the ranges of a receiver whose clock is 20 ms behind, so the
+    # plausibility test is on the bias instead
+    keep = np.abs(bias) < MAX_CLOCK_CORRECTION_S * 1e9
+    if not keep.any():
+        return None
+    per_epoch = pd.Series(bias[keep]).groupby(epoch[use][keep]).median()
+    return np.interp(np.arange(int(epoch[-1]) + 1), per_epoch.index.to_numpy(), per_epoch.to_numpy())
+
+
+def _face_value_gaps(times, period):
+    """Missing epochs before each epoch where consecutive stamps jump too far for the rounding to explain.
+
+    Two consecutive stamps differ by one period plus at most twice the float32
+    rounding (62.5 ms), so a longer jump (plus FACE_VALUE_GAP_MARGIN_S) is an
+    outage. Its length, rint(jump / period) - 1 epochs, can be off by as much
+    as that rounding, so it is settled with the median stamp offset of up to
+    ROW_ORDER_WINDOW_EPOCHS epochs on either side, each side cut at the next
+    outage: two outages a few epochs apart are each measured on their own.
+    """
+    n, window = len(times), ROW_ORDER_WINDOW_EPOCHS
+    jump = np.diff(times)
+    limit = period + (2 * FLOAT32_TOW_MAX_ERROR_S + FACE_VALUE_GAP_MARGIN_S) * 1e9
+    after = np.flatnonzero(jump >= limit) + 1  # first epoch after each outage
+    missing = np.zeros(n, dtype=np.int64)
+    if not after.size:
+        return missing
+    missing[after] = np.rint(jump[after - 1] / period).astype(np.int64) - 1
+    offset = (times - (times[0] // period + np.arange(n) + np.cumsum(missing)) * period).astype(float)
+    edges = np.r_[0, after, n]
+    for i, j in enumerate(after):
+        before = np.median(offset[max(edges[i], j - window):j])
+        later = np.median(offset[j:min(edges[i + 2], j + window)])
+        missing[j] = max(missing[j] + int(np.rint((later - before) / period)), 0)
+    return missing
+
+
+def _slots_from_stamps(stamps, period, clock_free=False):
+    """``(slots, share)``: row-order slots (multiples of ``period`` ns) for ``stamps`` (ns, one per epoch), and the
+    share of epochs whose stamp lies within the float32 rounding (plus CLOCK_ERROR_S) of its slot. ``clock_free``:
+    the receiver clock bias has been taken off the stamps.
+
+    The stamps enter only through their offset from the row-order grid,
+    ``stamps - k * period`` for epoch ``k``: the float32 rounding of each stamp
+    plus whatever clock bias is left in it. Jumps between consecutive stamps that
+    the rounding cannot explain are outages and are skipped at face value
+    (``_face_value_gaps``). Then, where the median offset of the window after an
+    epoch exceeds that of the window before it by whole periods, epochs are
+    missing there and that many slots are skipped. Slower changes and steps of
+    less than half a period move no epoch, so one stamp that rounds late cannot
+    delay the epochs after it. The median offset left over fixes the first slot,
+    taken to lie within half a period (a tie goes to the earlier slot). Last,
+    single epochs left a period from their stamps are settled
+    (``_settle_single_epochs``).
+    """
+    n, window = len(stamps), ROW_ORDER_WINDOW_EPOCHS
+    k = np.arange(n)
+    first = int(stamps[0] // period)
+    offset = (stamps - (first + k) * period).astype(float)
+    gaps = np.cumsum(_face_value_gaps(stamps, period))
+    offset -= gaps * period
+    for _ in range(MAX_GAP_PASSES):
+        trailing = pd.Series(offset).rolling(window, min_periods=1).median().to_numpy()
+        before = np.r_[trailing[0], trailing[:-1]]  # median of the window that ends just before each epoch
+        after = trailing[np.minimum(k + window - 1, n - 1)]  # and of the window that starts at it
+        step = np.rint((after - before) / period).astype(np.int64)
+        # a median of a few epochs at either end of the file is one rounding error, not a level
+        step[(np.minimum(k, n - k) < ROW_ORDER_MIN_SIDE_EPOCHS)] = 0
+        found = np.flatnonzero(step)
+        if not found.size:
+            break
+        # Largest steps first; each claims one window on either side. The step goes where
+        # the offsets before it fit the level before and those after it the level after.
+        # Steps are signed: where two gaps lie within a window of each other the first
+        # pass skips too many slots at one of them, and the next pass takes them back.
+        change = np.zeros(n, dtype=np.int64)
+        free = np.ones(n, dtype=bool)
+        for peak in found[np.argsort(-np.abs(after - before)[found], kind="stable")]:
+            if not free[peak]:
+                continue
+            free[max(peak - window, 0):peak + window] = False
+            a, b = max(peak - window // 2, 0), min(peak + window // 2 + 1, n)
+            early = np.r_[0, np.cumsum(np.abs(offset[a:b] - before[peak]))]
+            late = np.r_[0, np.cumsum(np.abs(offset[a:b] - after[peak])[::-1])][::-1]
+            change[min(a + int(np.argmin(early + late)), n - 1)] = step[peak]
+        gaps += np.cumsum(change)
+        offset -= np.cumsum(change) * period
+    else:
+        raise ValueError("missing epochs could not be located from row order")
+    gaps = np.maximum.accumulate(np.maximum(gaps, 0))  # time never runs backwards
+    shift = int(np.ceil(np.median(offset) / period - 0.5))
+    slots = first + shift + k + gaps
+    # the clock bias left in the stamps: none when the clock was taken off, else the local median offset
+    level = 0.0 if clock_free else pd.Series((stamps - slots * period).astype(float)).rolling(
+        window, center=True, min_periods=1).median().to_numpy()
+    slots = _settle_single_epochs(stamps, slots, period, level)
+    resid = (stamps - slots * period).astype(float) - level
+    share = float(np.mean(np.abs(resid) <= (FLOAT32_TOW_MAX_ERROR_S + CLOCK_ERROR_S) * 1e9))
+    return slots, share
+
+
+def _settle_single_epochs(stamps, slots, period, level):
+    """Move single epochs next to a gap by one or two slots where their own stamp says so.
+
+    Medians cannot place a missing epoch that lies between one epoch and an
+    outage (one missing, one epoch, then many missing), so such an epoch can be
+    left a period or two from its stamp. An epoch whose stamp, minus ``level``
+    (the clock bias left in the stamps, ns), lies beyond the float32 rounding
+    plus CLOCK_ERROR_S from its slot moves to the nearby slot within that
+    distance when the gap leaves room. Epochs that fit either slot stay.
+    """
+    tol = (FLOAT32_TOW_MAX_ERROR_S + CLOCK_ERROR_S) * 1e9
+    resid = (stamps - slots * period).astype(float) - level
+    slots = slots.copy()
+    for m in (1, -1, 2, -2):
+        step = np.diff(slots)
+        room = np.r_[step > m, True] if m > 0 else np.r_[True, step > -m]
+        move = (np.abs(resid) > tol) & (np.abs(resid - m * period) <= tol) & room
+        slots[move] += m
+        resid[move] -= m * period
+    return slots
+
+
+def _row_order_slots(times, period, clock=None):
+    """Grid slots (multiples of ``period`` ns) from row order: consecutive epochs take consecutive slots.
+
+    With the receiver clock bias (``clock``, ns per epoch) the stamps minus the
+    clock are GPS time plus the float32 rounding, so neither a bias beyond half a
+    period nor a clock reset can be taken for a missing epoch or move the first
+    slot. That clock is used only if most epochs then sit within the rounding of
+    their slots; otherwise, and without a clock, the stamps alone are used, with
+    the bias taken to lie within half a period. See ``_slots_from_stamps``.
+    """
+    if clock is not None:
+        slots, share = _slots_from_stamps(times - np.asarray(clock, dtype=float), period, clock_free=True)
+        if share >= CLOCK_FIT_MIN_SHARE:
+            return slots
+        logger.warning("pseudorange clock does not fit the time stamps (%.2f of epochs): epochs placed from the "
+                       "stamps alone", share)
+    return _slots_from_stamps(times, period)[0]
+
+
+def grid_times(times, fs, clock=None):
     """``(grid times, fallback used)``: strictly increasing times (ns) on the 1/fs grid nearest ``times`` (ns).
 
-    When no path stays within the float32 error, row order wins: each epoch
-    takes its nearest slot or, if that is taken, the slot after the previous epoch.
+    When no path stays within the float32 error (the stamps also carry the
+    receiver clock bias), row order wins: see ``_row_order_slots``, which takes
+    ``clock`` (receiver clock bias in ns per epoch, or None) off the stamps first.
     """
     period = round(1e9 / fs)
     if period * fs != 1e9:
@@ -110,31 +285,35 @@ def grid_times(times, fs):
     try:
         return _grid_slots(times, period) * period, False
     except ValueError:
-        slots = np.rint(times / period).astype(np.int64)
-        k = np.arange(len(slots))
-        return (np.maximum.accumulate(slots - k) + k) * period, True
+        return _row_order_slots(times, period, clock) * period, True
 
 
 def fix_epochs(df, fs):
     """Add ``epoch`` (receiver epoch number) and move ``datetime`` onto the 1/fs grid, one time per epoch.
 
     ``df`` must be in receiver row order. If the reconstruction cannot be
-    trusted the raw times are kept and a warning is logged.
+    trusted the raw times are kept and a warning is logged. GPS pseudoranges
+    (``rng1``, ``elev``), when present, give the receiver clock bias, which is
+    taken off the stamps of epochs placed by row order (see ``receiver_clock``).
     """
     df = df.reset_index(drop=True)
     epoch = receiver_epochs(df)
     df["epoch"] = epoch
     starts = np.r_[0, np.flatnonzero(np.diff(epoch)) + 1]
     raw = df["datetime"].to_numpy("datetime64[ns]").astype(np.int64)[starts]
+    clock = receiver_clock(df, epoch)
     try:
         unwrapped = unwrap_weeks(raw)
-        fixed, fallback = grid_times(unwrapped, fs)
+        fixed, fallback = grid_times(unwrapped, fs, clock)
         worst = np.abs(fixed - unwrapped).max() / 1e9
         if worst > MAX_CLOCK_CORRECTION_S:
             raise ValueError(f"an epoch would move by {worst:.2f} s")
     except ValueError as error:
         logger.warning("keeping raw timestamps, epoch reconstruction failed: %s", error)
         return df
+    if fallback and clock is None:
+        logger.warning("epochs placed by row order without GPS pseudoranges: the first slot assumes a receiver "
+                       "clock bias within half a sampling interval")
     logger.info("%d receiver epochs, %d shared a timestamp%s", len(raw), len(raw) - len(np.unique(raw)),
                 "; placed by row order" if fallback else "")
     df["datetime"] = pd.to_datetime(fixed[epoch])

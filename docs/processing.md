@@ -36,6 +36,26 @@ identifies receiver epochs from the row order and places them on the sampling
 grid. When this reconstruction would move an epoch by more than 1 s, the
 recorded time stamps are kept and a warning is logged.
 
+The recorded time is the receiver's own time, which differs from GPS time by a
+clock bias of up to about 25 ms that drifts and is reset by the receiver; the
+measurements themselves are made at GPS-aligned epochs. When the bias and the
+rounding together put time stamps more than 31 ms from the sampling grid,
+consecutive epochs take consecutive grid times. Grid times are skipped where
+consecutive time stamps jump by more than the rounding can explain (an outage,
+whose length is then checked against the time stamps on either side) and where
+the time stamps move ahead of the row order by whole sampling intervals and stay
+there. A single time stamp that is rounded late therefore cannot delay the epochs
+after it. An epoch left next to a gap more than the rounding away from its own
+time stamp is moved to the slot that fits it. The time stamps alone cannot tell a clock bias of more than half a
+sampling interval from a shift of one sample. The receiver clock bias is
+therefore taken from the GPS pseudoranges in the same records, which carry it
+multiplied by the speed of light: a geometric range computed from each
+satellite's recorded elevation is subtracted, which gives the bias to about
+2 ms. The bias is removed from the time stamps before the epochs are placed, so
+neither a bias beyond half a sampling interval nor a clock reset is mistaken for
+a shift or a missing epoch. Without pseudoranges the bias is taken to be smaller
+than half a sampling interval and a warning is logged.
+
 The sampling rate is detected from the data as the most common number of
 samples per satellite and second.
 

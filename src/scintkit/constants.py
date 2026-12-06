@@ -58,6 +58,27 @@ COMPRESSION = "brotli"
 MIN_MODAL_FRACTION = 0.5
 # A reconstructed epoch further than this from its raw timestamp is not trusted.
 MAX_CLOCK_CORRECTION_S = 1.0
+# Epochs in each median of the stamp offsets when epochs are placed by row order. One
+# full cycle of the float32 rounding against the sampling grid at 10, 20, 25 and 50 Hz.
+ROW_ORDER_WINDOW_EPOCHS = 25
+# Fewer epochs than this on either side (at the ends of a file) do not make a median.
+ROW_ORDER_MIN_SIDE_EPOCHS = 5
+# Passes over a file in the search for missing epochs when epochs are placed by row order.
+MAX_GAP_PASSES = 20
+# Largest float32 rounding of a time of week (half its 62.5 ms step after TOW 524288 s).
+FLOAT32_TOW_MAX_ERROR_S = 0.03125
+# A jump between consecutive stamps longer than one sampling interval plus twice that
+# rounding plus this margin is an outage whatever the rounding (125 ms at 20 Hz); it is
+# taken at face value and the passes above settle the remaining epoch or two.
+FACE_VALUE_GAP_MARGIN_S = 0.0125
+# Crude geometric range for the receiver clock from GPS pseudoranges (circular orbit,
+# spherical Earth); orbit eccentricity and satellite clocks leave errors of about 2 ms.
+GPS_ORBIT_RADIUS_M = 26_560_000
+EARTH_RADIUS_M = 6_371_000
+# That clock fixes the first slot only if this share of epochs, stamp minus clock, lies within
+# the float32 rounding plus this clock error of their slots.
+CLOCK_FIT_MIN_SHARE = 0.9
+CLOCK_ERROR_S = 0.005
 
 # --- Phase detrending -------------------------------------------------------
 
