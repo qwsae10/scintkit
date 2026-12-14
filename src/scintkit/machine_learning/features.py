@@ -11,6 +11,7 @@ import glob
 import logging
 import math
 import os
+import tempfile
 from multiprocessing import Pool
 
 import numpy as np
@@ -21,7 +22,8 @@ from scintkit.filenames import output_path
 from scintkit.formatting import first_samples
 from scintkit.machine_learning.resample import resample_to_20hz
 from scintkit.products import compute_products
-from scintkit.reading import read_lvl0, read_raw
+from scintkit.reading import read_lvl0, read_raw, to_lvl0
+from scintkit.sc4 import is_sc4_file
 
 logger = logging.getLogger(__name__)
 
@@ -232,12 +234,15 @@ def feature_table(path):
     """Feature table of one raw or lvl0 file: selected satellite-minutes with their lvl3 keys and ``source_file``.
 
     Any .pq/.parquet input is read as lvl0 (old ones without ``_lvl0`` are
-    shifted to UTC). Data above 20 Hz are resampled to 20 Hz. Raises ValueError
+    shifted to UTC). ScintPi 4 SBF files need RXTools bin2asc. Data above 20 Hz are resampled to 20 Hz. Raises ValueError
     when the data are below 20 Hz.
     """
     path = os.fspath(path)
     if path.lower().endswith((".pq", ".parquet")):
         df, _ = read_lvl0(path)
+    elif is_sc4_file(path):  # ScintPi 4 SBF: converted through bin2asc to a temporary lvl0 file
+        with tempfile.TemporaryDirectory() as work:
+            df, _ = read_lvl0(to_lvl0(path, work))
     else:
         df, _ = read_raw(path)
     frame, _, fs = compute_products(df)

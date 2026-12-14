@@ -57,6 +57,15 @@ def test_sbf_file_runs_through_process_file(fake_bin2asc, tmp_path):
         assert meta["ml_classification"] == "on (resampled from 50 Hz to 20 Hz)"
 
 
+def test_feature_export_reads_sbf_files(fake_bin2asc):
+    from scintkit.machine_learning.features import feature_table
+
+    # The SBF file is read and converted (it used to fail as an unsupported ScintPi 3 firmware).
+    # The excerpt holds only a few samples per satellite-second, so the rate check stops it.
+    with pytest.raises(ValueError, match="features need at least 20 Hz data, got 5 Hz"):
+        feature_table(fake_bin2asc)
+
+
 def test_names_of_sbf_and_older_lvl0_files():
     assert output_path("/a/cr01312m15.26_", "/o", "lvl0") == "/o/cr01_20261108_1215_lvl0.pq"
     assert output_path("/a/cr01_20261108_1215_lvl0.pq", "/o", "lvl3") == "/o/cr01_20261108_1215_lvl3.pq"
