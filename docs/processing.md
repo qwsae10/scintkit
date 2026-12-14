@@ -150,13 +150,26 @@ negative.
 
 ## 7. Signal classification
 
-For 20 Hz files, the features described in Section 5 of
-[data_levels.md](data_levels.md) are computed for each satellite and minute
-in which both channels have more than 1190 samples and the S4 of channel 1
-exceeds 0.15. This is the selection that was used to train the classifier. The
-bundled classifier labels the selected minutes that have an S4 of at least 0.2
-on channel 1 and a valid TEC. The model file is
+The features described in Section 5 of
+[data_levels.md](data_levels.md) are computed at 20 Hz for each satellite and
+minute in which both channels have more than 1190 samples and the S4 of
+channel 1 exceeds 0.15. This is the selection that was used to train the
+classifier. The bundled classifier labels the selected minutes that have an S4
+of at least 0.2 on channel 1 and a valid TEC. The model file is
 `src/scintkit/data/histgb_full_25features.joblib`.
+
+Files sampled faster than 20 Hz (ScintPi 4 at 50 Hz) are resampled to 20 Hz
+for the features only (`machine_learning/resample.py`). The C/N0 of each
+channel, as linear power, and the TEC are resampled with a polyphase
+anti-aliasing filter, one run of continuous samples at a time. A single
+missing sample is filled linearly first, because one ScintPi 4 receiver drops
+one of its 50 samples every second. The other lvl3 products are still computed
+at the receiver rate. The metadata entry `ml_classification` then reads
+`on (resampled from 50 Hz to 20 Hz)`. Files below 20 Hz are not classified.
+
+When a file has no elevation (ScintPi 4 without the satellite visibility
+block), the common-mode features use all satellites instead of those above
+10°.
 
 ## 8. Known limitations
 
@@ -165,9 +178,14 @@ on channel 1 and a valid TEC. The model file is
 2. GLONASS phase scintillation indices are always flagged.
 3. TEC is not calibrated for code biases.
 4. ScintPi 4 stations without the satellite visibility block have no elevation.
-   Their receiver clock estimate includes low-elevation satellites.
+   Their receiver clock estimate and the common-mode classifier features
+   include low-elevation satellites.
 5. Some ScintPi 3 files contain more receiver epochs than the nominal sampling
    rate allows. The recorded time stamps are kept for these files.
+6. The classifier was trained on 20 Hz ScintPi 3 data only. ScintPi 4 minutes
+   are classified from resampled data. A minute that is divided between two
+   files is not classified, which is one minute of every 15-minute ScintPi 4
+   file.
 
 ## References
 

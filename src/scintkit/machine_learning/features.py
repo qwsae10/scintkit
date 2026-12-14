@@ -19,6 +19,7 @@ from scipy import signal
 
 from scintkit.filenames import output_path
 from scintkit.formatting import first_samples
+from scintkit.machine_learning.resample import resample_to_20hz
 from scintkit.products import compute_products
 from scintkit.reading import read_lvl0, read_raw
 
@@ -37,7 +38,8 @@ FEATURE_MIN_S4 = 0.15
 # Common mode: per satellite pass, C/N0 minus its centered rolling median; then the
 # median over satellites above the elevation mask at each receiver epoch. A drop
 # shared by all satellites at once points to interference at the receiver rather
-# than to scintillation or multipath on one signal path.
+# than to scintillation or multipath on one signal path. A frame without any elevation
+# (ScintPi 4 without a SatVisibility1 block) uses all satellites.
 COMMON_WINDOW = "5min"
 COMMON_MIN_FRACTION = 0.5  # of the window's samples needed for a median
 COMMON_PASS_GAP = "30min"  # a longer gap starts a new pass
@@ -128,6 +130,9 @@ def common_mode(time_ns, epoch, elev, snr, passes):
         delta[pos] = snr[pos] - baseline.to_numpy()
 
     elevation_ok = (elev > COMMON_ELEVATION_MIN_DEG) & (elev <= 90)
+    if len(elev) and not np.isfinite(elev).any():  # ScintPi 4 without a SatVisibility1 block: no mask can be applied
+        logger.warning("no elevation in the frame: common-mode C/N0 uses all satellites")
+        elevation_ok = np.ones(len(elev), dtype=bool)
     out = []
     for i in (1, 2):
         names = {**{stat: f"common_delta_snr{i}_{stat}_dbhz" for stat in COMMON_STATS}, "n": f"n_common_delta_snr{i}"}
@@ -227,7 +232,8 @@ def feature_table(path):
     """Feature table of one raw or lvl0 file: selected satellite-minutes with their lvl3 keys and ``source_file``.
 
     Any .pq/.parquet input is read as lvl0 (old ones without ``_lvl0`` are
-    shifted to UTC). Raises ValueError when the data are not 20 Hz.
+    shifted to UTC). Data above 20 Hz are resampled to 20 Hz. Raises ValueError
+    when the data are below 20 Hz.
     """
     path = os.fspath(path)
     if path.lower().endswith((".pq", ".parquet")):
@@ -236,9 +242,9 @@ def feature_table(path):
         df, _ = read_raw(path)
     frame, _, fs = compute_products(df)
     del df
-    if fs != FS_HZ:
-        raise ValueError(f"features need {FS_HZ} Hz data, got {fs:g} Hz")
-    table = compute_features(frame)
+    if fs < FS_HZ:
+        raise ValueError(f"features need at least {FS_HZ} Hz data, got {fs:g} Hz")
+    table = compute_features(frame if fs == FS_HZ else resample_to_20hz(frame))
     keys = first_samples(frame, "1min")[["prn", "datetime", *KEY_COLUMNS]]
     table = table.merge(keys, on=["prn", "datetime"], how="left")
     table["source_file"] = os.path.basename(path)

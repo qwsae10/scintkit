@@ -120,8 +120,9 @@ when any of the following conditions is true.
 1. The S4 of channel 1 is below 0.2.
 2. The satellite has no valid second frequency in that minute.
 3. Either channel has 1190 or fewer of the 1200 samples of the minute.
-4. The data are not sampled at 20 Hz. The classifier was trained on 20 Hz
-   ScintPi 3 data, so ScintPi 4 files (50 Hz) are not classified.
+4. The data are sampled below 20 Hz. The classifier was trained on 20 Hz
+   ScintPi 3 data. Faster data (ScintPi 4 at 50 Hz) are resampled to 20 Hz for
+   the classifier (Section 7 of [processing.md](processing.md)).
 5. scikit-learn could not be imported, or classification was turned off.
 
 The metadata entry `ml_classifier_ran` states whether the classifier ran on

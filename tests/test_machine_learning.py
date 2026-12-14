@@ -10,6 +10,7 @@ import pytest
 from scintkit import schema
 from scintkit.machine_learning import classify
 from scintkit.machine_learning.features import FEATURES, band_powers_db, compute_features, minute_grid
+from scintkit.machine_learning.resample import resample_to_20hz
 from scintkit.pipeline import process_file
 from scintkit.products import compute_products
 
@@ -166,6 +167,79 @@ def test_10hz_data_are_unclassified_without_failing(tmp_path):
     assert lvl3["ml_class"].eq(classify.UNCLASSIFIED).all() and lvl3["ml_prob_multipath"].isna().all()
     meta = schema.read_metadata(lvl3_path)
     assert "10 Hz" in meta["ml_classification"] and meta["ml_classifier_ran"] == "false"
+
+
+def synthetic_frame(fs, minutes=3, drop_one_per_second=False, elevation=True, seed=3):
+    """Full-rate frame as compute_products returns it (only the columns the features read): 6 satellites,
+    slow C/N0 fading on G01 with a 4 Hz and a 15 Hz tone, white noise on every satellite."""
+    rng = np.random.default_rng(seed)
+    n = minutes * 60 * fs
+    t = np.arange(n) / fs
+    time = pd.Timestamp("2026-07-04 12:00:00") + pd.to_timedelta(np.arange(n) * (10**9 // fs), unit="ns")
+    frames = []
+    for k in range(6):
+        snr = 44.0 + k + rng.normal(0, 0.2, n)
+        if k == 0:
+            fading = 1 + 0.5 * np.sin(2 * np.pi * 0.3 * t) + 0.2 * np.sin(2 * np.pi * 4 * t) + 0.2 * np.sin(2 * np.pi * 15 * t)
+            snr = snr + 10 * np.log10(fading)
+        frames.append(pd.DataFrame({
+            "datetime": time, "prn": f"G{k + 1:02d}", "epoch": np.arange(n),
+            "elev": (30.0 + 5 * k) if elevation else np.nan,
+            "snr1": snr, "snr2": snr - 3 + rng.normal(0, 0.2, n),
+            "tec_cph12": 20 + 0.01 * t + 0.05 * np.sin(2 * np.pi * 0.2 * t)}))
+    frame = pd.concat(frames, ignore_index=True)
+    if drop_one_per_second:
+        frame = frame[frame["epoch"] % fs != 1]
+    return frame.reset_index(drop=True)
+
+
+def test_resampling_50hz_gives_a_20hz_grid_and_keeps_the_signal_below_10hz():
+    source = synthetic_frame(50)
+    out = resample_to_20hz(source)
+    g01 = out[out["prn"] == "G01"]
+    assert len(g01) == 3 * 60 * FS
+    assert set(np.diff(g01["datetime"].to_numpy("datetime64[ns]").view(np.int64))) == {50_000_000}
+    assert g01["elev"].eq(30.0).all()
+    power = 10 ** (g01["snr1"].to_numpy() / 10)
+    spectrum = np.abs(np.fft.rfft(power / power.mean() - 1)) * 2 / len(power)
+    freqs = np.fft.rfftfreq(len(power), 1 / FS)
+    tone = lambda f: spectrum[np.argmin(np.abs(freqs - f))]  # noqa: E731
+    assert abs(tone(0.3) - 0.5) < 0.02 and abs(tone(4) - 0.2) < 0.02  # kept
+    assert tone(5) < 0.02  # the 15 Hz tone would alias to 5 Hz without the filter
+    features = compute_features(out)
+    assert features["prn"].tolist() == ["G01"] * 3 and features["n_samples"].eq(1200).all()
+    source_power = 10 ** (source.loc[source["prn"] == "G01", "snr1"].to_numpy() / 10)
+    full_rate_s4 = source_power[:3000].std() / source_power[:3000].mean()
+    assert 0.9 * full_rate_s4 < features["s4_1"].iloc[0] < full_rate_s4  # only the power above 10 Hz is lost
+
+
+def test_resampling_fills_one_dropped_sample_per_second():
+    full = resample_to_20hz(synthetic_frame(50))
+    dropped = resample_to_20hz(synthetic_frame(50, drop_one_per_second=True))
+    merged = full.merge(dropped, on=["prn", "datetime"], suffixes=("", "_dropped"))
+    assert len(merged) > 0.999 * len(full)
+    difference = np.abs(merged["snr1"] - merged["snr1_dropped"])  # largest on G01, which has a 15 Hz tone
+    assert difference.max() < 1.5 and difference.mean() < 0.05
+
+
+def test_common_mode_uses_all_satellites_when_the_frame_has_no_elevation():
+    with_elevation = compute_features(resample_to_20hz(synthetic_frame(50)))
+    without = compute_features(resample_to_20hz(synthetic_frame(50, elevation=False)))
+    common = [f for f in FEATURES if f.startswith("common_delta")]
+    assert without[common].notna().all().all()
+    np.testing.assert_allclose(without[common].to_numpy(float), with_elevation[common].to_numpy(float))
+
+
+@pytest.mark.skipif(not HAVE_SKLEARN, reason="needs scikit-learn")
+def test_50hz_data_are_resampled_and_classified():
+    frame = synthetic_frame(50)
+    minute = (frame.assign(datetime=frame["datetime"].dt.floor("1min"))[["prn", "datetime"]]
+              .drop_duplicates().reset_index(drop=True))
+    out, meta = classify.classify_minutes(frame, minute, 50.0)
+    assert meta["ml_classification"] == "on (resampled from 50 Hz to 20 Hz)" and meta["ml_classifier_ran"] == "true"
+    classified = out["ml_class"].ne(classify.UNCLASSIFIED)
+    assert out.loc[classified, "prn"].tolist() == ["G01"] * 3 and len(out) == len(minute)
+    np.testing.assert_allclose(out.loc[classified, list(classify.PROBABILITY_COLUMNS.values())].sum(axis=1), 1, rtol=1e-6)
 
 
 def test_missing_scikit_learn_leaves_every_minute_unclassified(monkeypatch, products):

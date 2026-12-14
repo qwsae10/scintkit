@@ -49,10 +49,12 @@ def test_sbf_file_runs_through_process_file(fake_bin2asc, tmp_path):
     lvl3 = pd.read_parquet(written[-1])
     assert [Path(p).name for p in written] == ["tx01_20261108_0000_lvl0.pq", "tx01_20261108_0000_lvl3.pq"]
     assert list(lvl3.columns) == [c[0] for c in schema.LVL3_COLUMNS]  # every channel-3 column too
-    assert lvl3["ml_class"].eq("Unclassified").all()  # 50 Hz: the classifier is skipped
+    assert lvl3["ml_class"].eq("Unclassified").all()  # the excerpt is far shorter than one minute
     assert lvl3.loc[lvl3["prn"] == "E09", "sig_2"].iloc[0] == "GAL_E5a"
     meta = schema.read_metadata(written[-1])
-    assert meta["elevation_available"] == "true" and meta["ml_classifier_ran"] == "false"
+    assert meta["elevation_available"] == "true"
+    if meta["ml_classifier_ran"] == "true":  # false only without scikit-learn
+        assert meta["ml_classification"] == "on (resampled from 50 Hz to 20 Hz)"
 
 
 def test_names_of_sbf_and_older_lvl0_files():

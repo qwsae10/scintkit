@@ -1,6 +1,7 @@
 """Label satellite-minutes as Multipath, RFI or Scintillation with the bundled model.
 
-If scikit-learn cannot be imported, every minute is "Unclassified".
+Data above 20 Hz (ScintPi 4 at 50 Hz) are resampled to 20 Hz first. If
+scikit-learn cannot be imported, every minute is "Unclassified".
 """
 
 import functools
@@ -12,6 +13,7 @@ import numpy as np
 import pandas as pd
 
 from scintkit.machine_learning.features import FEATURES, FS_HZ, compute_features
+from scintkit.machine_learning.resample import resample_to_20hz
 
 logger = logging.getLogger(__name__)
 
@@ -80,19 +82,21 @@ def unclassified(minute):
 def classify_minutes(frame, minute, fs):
     """``(minute with ML_COLUMNS, lvl3 metadata)``; minutes not sent to the model are UNCLASSIFIED.
 
-    ``frame`` is the full-rate frame and ``fs`` its rate (Hz). Never raises: when
-    the data are not 20 Hz, scikit-learn is missing or anything fails, one message
-    is logged and every minute is UNCLASSIFIED.
+    ``frame`` is the full-rate frame and ``fs`` its rate (Hz). A frame above
+    20 Hz is resampled to 20 Hz for the features. Never raises: when the data are
+    below 20 Hz, scikit-learn is missing or anything fails, one message is logged
+    and every minute is UNCLASSIFIED.
     """
-    if fs != FS_HZ:
-        return _skip(minute, f"skipped: the model needs {FS_HZ} Hz data, got {fs:g} Hz")
+    if fs < FS_HZ:
+        return _skip(minute, f"skipped: the model needs at least {FS_HZ} Hz data, got {fs:g} Hz")
+    status = "on" if fs == FS_HZ else f"on (resampled from {fs:g} Hz to {FS_HZ} Hz)"
     try:
-        labels = classify(classifiable(compute_features(frame)))
+        labels = classify(classifiable(compute_features(frame if fs == FS_HZ else resample_to_20hz(frame))))
         keys = ["prn", "datetime"]
         out = unclassified(minute).set_index(keys)
         out.update(labels.set_index(keys))
         out = out.reset_index()[list(minute.columns) + ML_COLUMNS]
-        meta = {"ml_classification": "on", "ml_classifier_ran": "true", **model_metadata()}
+        meta = {"ml_classification": status, "ml_classifier_ran": "true", **model_metadata()}
     except ImportError as error:
         return _skip(minute, f"skipped: scikit-learn could not be imported: {error}")
     except Exception as error:  # the classifier must never fail the file
