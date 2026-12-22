@@ -5,17 +5,20 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.ticker import MaxNLocator
 
-MIN_VALID_S4 = 300  # satellites with fewer valid s4_1 rows are not plotted
+MIN_VALID_S4 = 300  # satellites with this many valid s4_1 rows or fewer are not plotted; suits a full day of lvl3
 
 
-def individual_summary_plot(df, timecol='datetime', elmask=10):
+def individual_summary_plot(df, timecol='datetime', elmask=10, min_valid_s4=MIN_VALID_S4):
     """One panel per satellite: TEC and elevation on top, S4 and sigma-phi (flag 0, above ``elmask`` deg) below.
 
-    Returns ``(fig, axes)``; the caller shows or saves the figure.
+    Satellites need more than ``min_valid_s4`` valid S4 rows; lower it for a single 4-hour
+    file. Returns ``(fig, axes)``; the caller shows or saves the figure.
     """
     df = df.sort_values(timecol)
     valid = df.groupby("prn")["s4_1"].apply(lambda x: x.notna().sum())
-    prns = valid[valid > MIN_VALID_S4].index.tolist()
+    prns = valid[valid > min_valid_s4].index.tolist()
+    if not prns:
+        raise ValueError(f"no satellite has more than {min_valid_s4} valid S4 rows; lower min_valid_s4")
     ncols = int(np.ceil(np.sqrt(len(prns))))
     nrows = int(np.ceil(len(prns) / ncols))
 
