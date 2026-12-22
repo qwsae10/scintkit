@@ -219,22 +219,16 @@ def _missing_epoch_steps(offset, period):
 
 
 def _slots_from_stamps(stamps, period, clock_free=False):
-    """``(slots, share)``: row-order slots (multiples of ``period`` ns) for ``stamps`` (ns, one per epoch), and the
-    share of epochs whose stamp lies within the float32 rounding (plus CLOCK_ERROR_S) of its slot. ``clock_free``:
-    the receiver clock bias has been taken off the stamps.
+    """``(slots, share)`` for ``stamps`` (ns, one per epoch): the slot of each epoch, in multiples of ``period`` ns,
+    and the share of epochs whose stamp fits its slot within the float32 rounding.
 
-    The stamps enter only through their offset from the row-order grid,
-    ``stamps - k * period`` for epoch ``k``: the float32 rounding of each stamp
-    plus whatever clock bias is left in it. Jumps between consecutive stamps that
-    the rounding cannot explain are outages and are skipped at face value
-    (``_face_value_gaps``). Then, where the median offset of the window after an
-    epoch exceeds that of the window before it by whole periods, epochs are
-    missing there and that many slots are skipped. Slower changes and steps of
-    less than half a period move no epoch, so one stamp that rounds late cannot
-    delay the epochs after it. The median offset left over fixes the first slot,
-    taken to lie within half a period (a tie goes to the earlier slot). Last,
-    single epochs left a period from their stamps are settled
-    (``_settle_single_epochs``).
+    ``clock_free`` says that the receiver clock bias has been taken off the stamps.
+    Epochs are placed by row order, and the stamps only show where epochs are
+    missing: first at jumps too long for the rounding (``_face_value_gaps``), then
+    where the median offset from the row-order grid steps by whole periods
+    (``_missing_epoch_steps``). One stamp that rounds late therefore cannot delay
+    the epochs after it. The median offset left over fixes the first slot, within
+    half a period (a tie goes to the earlier slot).
     """
     n, window = len(stamps), ROW_ORDER_WINDOW_EPOCHS
     k = np.arange(n)
