@@ -29,15 +29,6 @@ def pseudorange_tec(P1_m, P2_m, f1_hz, f2_hz):
     return _tec_factor(f1_hz, f2_hz) * (P2_m - P1_m) / TECU
 
 
-def _repair_tec_pair(values, fs, threshold=TEC_SLIP_THRESHOLD_TECU):
-    """Repair the carrier and pseudorange TEC columns of an (n, 2) array independently."""
-    values = np.asarray(values, dtype=float)
-    return pd.DataFrame({
-        name: repair_discontinuities_pos(pd.Series(values[:, k]), fs=fs, threshold=threshold)[0]
-        for k, name in enumerate(("carrier", "pseudo"))
-    })
-
-
 def _segment_starts(time, carrier_valid, gap_ns):
     """True where a new leveling segment starts: after a time step or a carrier outage longer than ``gap_ns``.
 
@@ -65,9 +56,11 @@ def add_tec_columns(df, pair="13", *, fs, max_gap=TEC_MAX_GAP, copy=True):
     """Add ``tec_cph{pair}`` and ``tec_rng{pair}`` in TECU for signals ``pair``, e.g. "12".
 
     Per PRN, data are split where the time step (or carrier outage) exceeds
-    ``max_gap``. Within each segment both series are slip-repaired and the
-    carrier TEC is shifted so its median matches the pseudorange TEC median at
-    common epochs; it is left NaN where there is no pseudorange overlap.
+    ``max_gap``. Within each segment the carrier TEC is slip-repaired and shifted
+    so its median matches the pseudorange TEC median at common epochs; it is left
+    NaN where there is no pseudorange overlap. The pseudorange TEC is not
+    repaired: its noise often exceeds the slip threshold, and removing those
+    steps would make the series drift by hundreds of TECU.
     Zero pseudoranges are set to NaN in ``df``. ``fs`` is the sampling rate in Hz.
     """
     if copy:
@@ -120,17 +113,17 @@ def add_tec_columns(df, pair="13", *, fs, max_gap=TEC_MAX_GAP, copy=True):
 
         boundaries = np.r_[0, np.flatnonzero(new_segment), len(positions)]
         for start, stop in zip(boundaries[:-1], boundaries[1:]):
-            repaired = _repair_tec_pair(
-                np.column_stack([carrier_raw[start:stop], pseudo_raw[start:stop]]), fs=fs
-            )
-            carrier, pseudo = repaired["carrier"], repaired["pseudo"]
-            common = carrier.notna() & pseudo.notna()
+            pseudo = pseudo_raw[start:stop]
+            carrier = repair_discontinuities_pos(
+                carrier_raw[start:stop], fs=fs, threshold=TEC_SLIP_THRESHOLD_TECU
+            )[0].to_numpy()
+            common = np.isfinite(carrier) & np.isfinite(pseudo)
             if common.any():
-                carrier = carrier + (pseudo[common].median() - carrier[common].median())
+                carrier = carrier + (np.median(pseudo[common]) - np.median(carrier[common]))
             else:
-                carrier[:] = np.nan
-            carrier_output[positions[start:stop]] = carrier.to_numpy()
-            pseudo_output[positions[start:stop]] = pseudo.to_numpy()
+                carrier = np.full(len(carrier), np.nan)
+            carrier_output[positions[start:stop]] = carrier
+            pseudo_output[positions[start:stop]] = pseudo
 
     df[f"tec_cph{pair}"] = carrier_output
     df[f"tec_rng{pair}"] = pseudo_output

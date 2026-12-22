@@ -141,8 +141,10 @@ falls below 0.5. It requires at least 50 s of valid samples in the minute.
 Slant TEC is computed for each pair of channels from the difference of the
 carrier phases and from the difference of the pseudoranges. Each satellite
 pass is divided into segments at gaps longer than 5 minutes. Within a segment,
-discontinuities larger than 1 TECU are removed. The carrier-phase TEC is then
-shifted so that its median equals the median of the pseudorange TEC.
+discontinuities larger than 1 TECU are removed from the carrier-phase TEC. It
+is then shifted so that its median equals the median of the pseudorange TEC. The
+pseudorange TEC is stored without repair, because its noise often exceeds
+1 TECU.
 
 The TEC values include the differential code biases of the receiver and the
 satellite. These biases are not removed, so the values are relative and can be
