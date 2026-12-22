@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 
-from scintkit.phase import repair_discontinuities_pos
+from scintkit.phase import _rolling_median, repair_discontinuities_pos
 from scintkit.tec import add_tec_columns, pseudorange_tec
 
 
@@ -151,3 +151,9 @@ def test_carrier_jump_across_missing_samples_is_removed():
     assert np.abs(absent["tec_cph12"] - 30).max() < 0.01
     assert nan_rows.loc[missing, "tec_cph12"].isna().all()
     assert np.abs(nan_rows["tec_cph12"].dropna() - 30).max() < 0.01
+
+
+def test_rolling_median_equals_pandas():
+    series = pd.Series(np.random.default_rng(0).normal(size=1000).round(1)).diff()
+    expected = series.rolling(100, center=True, min_periods=10).median()
+    pd.testing.assert_series_equal(_rolling_median(series, 100), expected, check_exact=True)

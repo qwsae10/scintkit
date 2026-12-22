@@ -4,7 +4,7 @@ import logging
 
 import numpy as np
 import pandas as pd
-from scipy import signal
+from scipy import ndimage, signal
 
 from scintkit.constants import (
     CLOCK_ELEVATION_MASK_DEG,
@@ -22,6 +22,26 @@ from scintkit.timing import longest_continuous_step_s
 logger = logging.getLogger(__name__)
 
 
+def _rolling_median(series, window):
+    """Centered rolling median with at least a tenth of ``window`` samples, like ``Series.rolling().median()``.
+
+    ``series`` may be missing only its first value. The rank filter is about four
+    times faster than pandas but needs full windows, so pandas computes both ends.
+    """
+    def pandas_median(part):
+        return part.rolling(window, center=True, min_periods=max(3, window // 10)).median()
+
+    if len(series) < 4 * window or window % 2:
+        return pandas_median(series)
+    values = series.to_numpy()
+    lower = ndimage.rank_filter(values[1:], window // 2 - 1, size=window)
+    upper = ndimage.rank_filter(values[1:], window // 2, size=window)
+    median = np.r_[np.nan, (lower + upper) / 2]
+    median[:window] = pandas_median(series.iloc[:2 * window]).to_numpy()[:window]
+    median[-window:] = pandas_median(series.iloc[-2 * window:]).to_numpy()[-window:]
+    return pd.Series(median, index=series.index)
+
+
 def repair_discontinuities_pos(vec, fs, threshold=1, svid=None):
     """Remove steps larger than ``threshold`` from a series sampled at ``fs`` Hz.
 
@@ -37,13 +57,7 @@ def repair_discontinuities_pos(vec, fs, threshold=1, svid=None):
 
     window = int(REPAIR_WINDOW_S * fs)
     delt = y.diff()
-    trend = (
-        delt
-        .rolling(window=window, center=True, min_periods=max(3, window // 10))
-        .median()
-        .bfill()
-        .ffill()
-    )
+    trend = _rolling_median(delt, window).bfill().ffill()
     residual = (delt - trend).abs()
     good = residual.le(threshold) | residual.isna()
     slip_mask[y.index] = ~good
