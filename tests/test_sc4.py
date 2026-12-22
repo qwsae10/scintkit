@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 from scintkit import sc4
+from scintkit.filenames import sbf_name
 
 FIXTURES = Path(__file__).parent / "fixtures"
 TXT = {name: FIXTURES / f"sc4_tx01312a00_{name}.txt"
@@ -34,7 +35,7 @@ def test_other_names_are_rejected(name):
 
 
 def test_name_gives_station_and_start():
-    assert sc4.parse_sc4_name("cr01312m15.26_") == ("cr01", datetime(2026, 11, 8, 12, 15))
+    assert sbf_name("cr01312m15.26_") == ("cr01", datetime(2026, 11, 8, 12, 15))
 
 
 def test_signal_map():

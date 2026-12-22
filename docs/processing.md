@@ -57,7 +57,10 @@ a shift or a missing epoch. Without pseudoranges the bias is taken to be smaller
 than half a sampling interval and a warning is logged.
 
 The sampling rate is detected from the data as the most common number of
-samples per satellite and second.
+samples per satellite and second. One ScintPi 4 receiver drops one of its 50
+samples every second. Such data are processed at 50 Hz: the dropped sample is
+interpolated for the phase filter, and it is not counted as missing in the
+quality flags.
 
 ## 3. Signals and frequencies
 
@@ -134,15 +137,18 @@ of receiver noise following Van Dierendonck et al. (1993). `s4_detrended` is
 computed after a centered 10 s moving average was removed from the
 carrier-to-noise density ratio. `tau` is the decorrelation time, defined as
 the first lag at which the normalized autocorrelation of the linear intensity
-falls below 0.5. It requires at least 50 s of valid samples in the minute.
+falls below 0.5. Samples are placed by their time, so gaps do not shorten the
+lags. It requires at least 50 s of valid samples in the minute.
 
 ## 6. Total electron content
 
 Slant TEC is computed for each pair of channels from the difference of the
 carrier phases and from the difference of the pseudoranges. Each satellite
 pass is divided into segments at gaps longer than 5 minutes. Within a segment,
-discontinuities larger than 1 TECU are removed. The carrier-phase TEC is then
-shifted so that its median equals the median of the pseudorange TEC.
+discontinuities larger than 1 TECU are removed from the carrier-phase TEC. It
+is then shifted so that its median equals the median of the pseudorange TEC. The
+pseudorange TEC is stored without repair, because its noise often exceeds
+1 TECU.
 
 The TEC values include the differential code biases of the receiver and the
 satellite. These biases are not removed, so the values are relative and can be

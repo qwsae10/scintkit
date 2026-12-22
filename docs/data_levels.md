@@ -88,16 +88,19 @@ in GPS time. scintkit converts them to UTC when they are read.
 
 A flag of 0 means that the product passed the automatic checks. A flag of 1
 means that the product should not be used without review. Here `fs` is the
-sampling rate in hertz.
+sampling rate in hertz. For a receiver that drops one sample every second, one
+sample less per second is expected.
 
 `sigma_phi_quality_flag` is set to 1 when any of the following conditions is
 true.
 
-1. The minute is within 180 s of the start or end of a satellite pass, of a
-   data gap longer than 2 s, or of a missing phase sample. The high-pass filter
+1. The minute is within 180 s of the start or end of a satellite pass or of a
+   missing phase sample, whatever the length of the gap. The high-pass filter
    has not settled in this interval.
 2. More than 10 of the `fs × 60` expected phase samples are missing.
 3. The satellite is GLONASS.
+4. More than 20% of the satellite's phase samples in the file look like cycle
+   slips. The slips are then not removed.
 
 `s4_quality_flag` is set to 1 when fewer than 80% of the `fs × 60` expected
 amplitude samples are present.

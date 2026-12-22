@@ -22,6 +22,8 @@ from scintkit.timing import detect_sampling_rate
 
 logger = logging.getLogger(__name__)
 
+WEEK_S = 7 * 86400
+
 V325_RECORD = np.dtype([
     ('week', np.int32), ('towe', np.float32),
     ('leap', np.uint8), ('cons', np.uint8), ('sats', np.uint8), ('svid', np.uint8),
@@ -49,6 +51,9 @@ class UnsupportedFirmware(ValueError):
 
 
 def _records(buf, dtype, offset=0):
+    n_extra_bytes = (len(buf) - offset) % dtype.itemsize
+    if n_extra_bytes:
+        logger.warning("file is truncated: dropping %d bytes of an incomplete last record", n_extra_bytes)
     return pd.DataFrame(np.frombuffer(buf, dtype, count=(len(buf) - offset) // dtype.itemsize,
                                       offset=offset))
 
@@ -64,7 +69,10 @@ def readv326(buf):
     """v326c-f: one 64-byte header record (towe, leap, ..., GPS week), then 64-byte records."""
     header = struct.unpack(V326_HEADER_FORMAT, buf[:struct.calcsize(V326_HEADER_FORMAT)])
     df = _records(buf, V326_RECORD, offset=V326_RECORD.itemsize)
-    df["week"] = header[-1]
+    # Only the header holds the GPS week, so a time of week that jumps back to zero starts the next one.
+    towe = np.r_[header[0], df["towe"].to_numpy(dtype=float)]
+    weeks_after_header = np.cumsum(np.diff(towe) < -WEEK_S / 2)
+    df["week"] = header[-1] + weeks_after_header
     return df, header[1]
 
 
@@ -88,6 +96,16 @@ def normalise_geometry(df):
     return df
 
 
+def _data_member(zf):
+    """Name of the receiver file in an open zip archive."""
+    members = [name for name in zf.namelist() if not name.startswith("__MACOSX/")]
+    if len(members) > 1:
+        members = [name for name in members if name.lower().endswith((".bin", ".dat"))]
+    if len(members) != 1:
+        raise ValueError(f"expected one receiver file in {zf.filename}, found {len(members)}")
+    return members[0]
+
+
 def read_raw(path):
     """Raw ``.bin``/``.bin.zip`` file -> ``(frame, leap seconds)``; ``datetime`` is UTC.
 
@@ -102,7 +120,7 @@ def read_raw(path):
         )
     if path.endswith(".zip"):
         with zipfile.ZipFile(path) as zf:
-            buf = zf.read(zf.namelist()[0])
+            buf = zf.read(_data_member(zf))
     else:
         with open(path, "rb") as f:
             buf = f.read()

@@ -13,4 +13,4 @@ conda activate scintkit
 
 cd ~/scintkit/tests
 
-python example_process_oct10_11_detrendedSNR.py -v
+python ../examples/example_process.py "/titan/frodrigues/storm_data/oct10_11_2024/binfiles/scintpi3_*.bin.zip"

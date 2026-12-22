@@ -59,9 +59,7 @@ def synthetic_lvl0(minutes=4, seed=7):
 FIXTURES = Path(__file__).parent / "fixtures"
 GOLDEN = FIXTURES / "ml_features_golden.csv"  # old feature code (commit 9a34c65) on synthetic_lvl0()
 LVL0_10HZ = FIXTURES / "scintpi3_20241011_1200_96.7573W_32.9919N_v326f_lvl0.pq"
-MOTHERSDAY = Path(os.environ.get(
-    "SCINTKIT_MOTHERSDAY_TEST",
-    "/Users/isaac/Documents/ML_Analysis_2026/mothersday_ml_test_20240510_20240511_corrected.pq"))
+MOTHERSDAY = Path(os.environ.get("SCINTKIT_MOTHERSDAY_TEST", "not set"))  # path of the labeled test set
 MOTHERSDAY_CONFUSION = [[32, 0, 9], [6, 15, 0], [1, 0, 19]]  # rows: true Multipath, RFI, Scintillation
 
 try:
@@ -107,7 +105,7 @@ def test_minute_grid_fills_small_gaps_and_rejects_sparse_minutes():
     assert minute_grid(time[keep], values[keep], 0) == (None, 1190)
 
 
-@pytest.mark.skipif(not HAVE_SKLEARN or not MOTHERSDAY.exists(), reason="needs scikit-learn and the Mother's Day test set")
+@pytest.mark.skipif(not HAVE_SKLEARN or not MOTHERSDAY.exists(), reason="needs scikit-learn and SCINTKIT_MOTHERSDAY_TEST")
 def test_bundled_model_reproduces_the_mothersday_confusion_matrix():
     from sklearn.metrics import confusion_matrix
 

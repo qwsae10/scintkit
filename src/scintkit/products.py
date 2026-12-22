@@ -3,6 +3,7 @@
 import logging
 
 import numpy as np
+import pandas as pd
 
 from scintkit import schema
 from scintkit.amplitude import add_detrended_snr, compute_s4, compute_s4_corrected, compute_tau
@@ -10,33 +11,24 @@ from scintkit.constants import S4_MIN_SAMPLE_FRACTION, SIGMA_PHI_MAX_DROPPED_SAM
 from scintkit.formatting import channels, first_samples, format_lvl0
 from scintkit.phase import process_phases
 from scintkit.tec import add_tec_columns
-from scintkit.timing import detect_sampling_rate, fix_epochs
+from scintkit.timing import detect_sampling, fix_epochs
 
 logger = logging.getLogger(__name__)
 
 
 def compute_sigma_phi(phase):
-    """Standard deviation of detrended phase (rad)."""
-    phase = phase.dropna()
+    """Standard deviation of detrended phase (rad); NaN if there are no samples."""
+    phase = phase[~np.isnan(phase)]
     return np.std(phase) if len(phase) > 0 else np.nan
 
 
-def compute_n_samples(col):
-    return int(col.notna().sum())
-
-
-def compute_n_cycleslips(cycleslips):
-    return int(cycleslips.sum())
-
-
-def _add_quality_flags(minute, fs):
-    """Add 0/1 ``sigma_phi_quality_flag_*`` and ``s4_quality_flag_*`` (1 = bad); ``fs`` in Hz.
+def _add_quality_flags(minute, expected):
+    """Add 0/1 ``sigma_phi_quality_flag_*`` and ``s4_quality_flag_*`` (1 = bad).
 
     sigma-phi is bad near an arc edge or gap, with more than
     SIGMA_PHI_MAX_DROPPED_SAMPLES missing, or for GLONASS; S4 is bad with fewer
-    than S4_MIN_SAMPLE_FRACTION of the expected samples.
+    than S4_MIN_SAMPLE_FRACTION of the samples ``expected`` in a minute.
     """
-    expected = fs * 60
     is_glonass = minute["prn"].str.startswith("R")
     for i in (i for i in (1, 2, 3) if f"n_s4_{i}" in minute.columns):
         sigma_phi_bad = (
@@ -49,28 +41,42 @@ def _add_quality_flags(minute, fs):
     return minute
 
 
-def minute_products(df, fs):
+def minute_products(df, fs, n_dropped=0):
     """One row per satellite and UTC minute (``datetime`` = minute start) with the per-channel products.
 
-    ``df`` is the full-rate frame after process_phases; ``fs`` in Hz. See docs/data_levels.md.
+    ``df`` is the full-rate frame after process_phases; ``fs`` in Hz. ``n_dropped`` samples
+    of every second are not expected (see timing.detect_sampling). See docs/data_levels.md.
     """
-    chans = channels(df)
-    for i in chans:
+    keys = [df["prn"], df["datetime"].dt.floor("1min")]
+    grouped = df.groupby(keys, sort=False)
+    number = grouped.ngroup().to_numpy()
+    n_minutes = grouped.ngroups
+    # Rows of each satellite-minute, in time order as in ``df``.
+    order = np.argsort(number, kind="stable")
+    rows = np.split(order, np.flatnonzero(np.diff(number[order])) + 1)
+
+    time_ns = df["datetime"].to_numpy("datetime64[ns]").astype(np.int64)
+    minute = pd.DataFrame({key.name: key.to_numpy()[[r[0] for r in rows]] for key in keys})
+    for i in channels(df):
         df = add_detrended_snr(df, i=i)
-    agg = {}
-    for i in chans:
-        phase, snr = f"detrended_noclk_cph{i}", f"snr{i}"
-        agg[f"s4_{i}"] = (snr, compute_s4)
-        agg[f"s4_corrected_{i}"] = (snr, compute_s4_corrected)
-        agg[f"s4_detrended_{i}"] = (f"snr{i}_new", compute_s4)
-        agg[f"tau_{i}"] = (snr, lambda x: compute_tau(x, fs))
-        agg[f"sigma_phi_{i}"] = (phase, compute_sigma_phi)
-        agg[f"n_s4_{i}"] = (snr, compute_n_samples)
-        agg[f"n_sigphi_{i}"] = (phase, compute_n_samples)
-        agg[f"n_cycleslip_{i}"] = (f"cycleslips_cph{i}", compute_n_cycleslips)
-        agg[f"_edge_gap_{i}"] = (f"edgegap_mask_cph{i}", "any")
-    minute = df.groupby([df["prn"], df["datetime"].dt.floor("1min")], sort=False).agg(**agg)
-    return _add_quality_flags(minute.reset_index(), fs)
+        snr = df[f"snr{i}"].to_numpy()
+        snr_detrended = df[f"snr{i}_new"].to_numpy()
+        phase = df[f"detrended_noclk_cph{i}"].to_numpy()
+        minute[f"s4_{i}"] = [compute_s4(snr[r]) for r in rows]
+        minute[f"s4_corrected_{i}"] = [compute_s4_corrected(snr[r]) for r in rows]
+        minute[f"s4_detrended_{i}"] = [compute_s4(snr_detrended[r]) for r in rows]
+        minute[f"tau_{i}"] = [compute_tau(snr[r], time_ns[r], fs) for r in rows]
+        minute[f"sigma_phi_{i}"] = [compute_sigma_phi(phase[r]) for r in rows]
+        minute[f"n_s4_{i}"] = _count(number, ~np.isnan(snr), n_minutes)
+        minute[f"n_sigphi_{i}"] = _count(number, ~np.isnan(phase), n_minutes)
+        minute[f"n_cycleslip_{i}"] = _count(number, df[f"cycleslips_cph{i}"].to_numpy(), n_minutes)
+        minute[f"_edge_gap_{i}"] = _count(number, df[f"edgegap_mask_cph{i}"].to_numpy(), n_minutes) > 0
+    return _add_quality_flags(minute, expected=(fs - n_dropped) * 60)
+
+
+def _count(number, selected, n_minutes):
+    """Number of ``selected`` samples in every satellite-minute; ``number`` is the satellite-minute of each sample."""
+    return np.bincount(number[selected], minlength=n_minutes)
 
 
 def compute_products(df, fs=None):
@@ -80,16 +86,18 @@ def compute_products(df, fs=None):
     detrended phase and TEC added; channel 3 and TEC pair 13 when present), ``minute`` the per-minute products, and
     ``fs`` the sampling rate in Hz (detected from the data when None).
     """
-    fs = detect_sampling_rate(df) if fs is None else fs
-    logger.info("sampling rate %g Hz", fs)
+    n_dropped = 0
+    if fs is None:
+        fs, n_dropped = detect_sampling(df)
+    logger.info("sampling rate %g Hz, %d samples dropped every second", fs, n_dropped)
     df = format_lvl0(fix_epochs(df, fs))
     logger.info("processing phases")
-    df = process_phases(df, fs)
+    df = process_phases(df, fs, n_dropped=n_dropped)
     logger.info("computing TEC")
     for pair in ("12", "13") if 3 in channels(df) else ("12",):
         df = add_tec_columns(df, pair=pair, fs=fs, copy=False)
     logger.info("computing minute products")
-    return df, minute_products(df, fs), fs
+    return df, minute_products(df, fs, n_dropped), fs
 
 
 def assemble(frame, minute, interval):

@@ -13,6 +13,6 @@ conda activate scintkit
 
 cd ~/scintkit/tests
 
-python example_process_mothersday.py
+python ../examples/example_process.py "/titan/frodrigues/mothersday/scintpi3_*.bin.zip"
 
 

@@ -13,4 +13,4 @@ conda activate scintkit
 
 cd ~/scintkit/tests
 
-python example_process_oct10_11.py -v
+python ../examples/example_process.py "/titan/frodrigues/storm_data/oct10_11_2024/pending/scintpi3_*.bin.zip"

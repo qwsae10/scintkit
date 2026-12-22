@@ -46,3 +46,8 @@ def test_identify_station_rejects_ambiguous_coordinates():
 def test_identify_station_requires_one_lookup_method():
     with pytest.raises(ValueError, match="provide filename or both"):
         identify_station(latitude=32.9919)
+
+
+def test_campina_grande_scintpi3_receivers_are_not_guessed_from_shared_coordinates():
+    with pytest.raises(ValueError, match="BR-CG3, BR-CG4"):
+        identify_station(filename="scintpi3_20241018_2000_359072.8438W_72127.0625S_v326d.bin.zip")

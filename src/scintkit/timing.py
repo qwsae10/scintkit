@@ -31,9 +31,11 @@ logger = logging.getLogger(__name__)
 WEEK_NS = 7 * 86400 * 10**9
 
 
-def detect_sampling_rate(df):
-    """Sampling rate (Hz): the modal number of samples per satellite-second.
+def detect_sampling(df):
+    """``(sampling rate in Hz, samples dropped in every second)`` from the modal samples per satellite-second.
 
+    One ScintPi 4 drops one of its 50 samples every second: it has 49 samples
+    per second on a 20 ms grid. Its rate is 50 Hz, with one regular drop.
     Raises ValueError when the frame is empty or no count dominates.
     """
     counts = df.groupby([df["datetime"].dt.floor("1s"), "cons", "svid"], observed=True).size()
@@ -42,7 +44,18 @@ def detect_sampling_rate(df):
     share = counts.value_counts(normalize=True)
     if share.iloc[0] < MIN_MODAL_FRACTION:
         raise ValueError(f"no dominant samples-per-second count: {share.head(3).to_dict()}")
-    return float(share.index[0])
+    count = int(share.index[0])
+    if 10**9 % count:  # no whole-nanosecond period, so not a sampling rate of the receivers
+        steps = np.diff(np.unique(df["datetime"].to_numpy("datetime64[ns]").view(np.int64)))
+        periods, n_steps = np.unique(steps, return_counts=True)
+        if periods[n_steps.argmax()] * (count + 1) == 10**9:
+            return float(count + 1), 1
+    return float(count), 0
+
+
+def detect_sampling_rate(df):
+    """Sampling rate (Hz) from the data, see ``detect_sampling``."""
+    return detect_sampling(df)[0]
 
 
 def receiver_epochs(df):
@@ -57,6 +70,17 @@ def receiver_epochs(df):
     time = df["datetime"].to_numpy()
     boundary = np.r_[True, (time[1:] != time[:-1]) | (level[1:] > level[:-1])]
     return np.cumsum(boundary) - 1
+
+
+def longest_continuous_step_s(time_ns, fs, n_dropped=0):
+    """Longest time step (s) between two samples of one satellite that is not a gap.
+
+    ``n_dropped`` samples missing in a row are allowed (see detect_sampling). Times that fix_epochs could not place on the 1/fs grid keep their float32
+    rounding, so a longer step is allowed for them.
+    """
+    if np.all(time_ns % round(1e9 / fs) == 0):
+        return (1.5 + n_dropped) / fs
+    return (1 + n_dropped) / fs + 2 * FLOAT32_TOW_MAX_ERROR_S + FACE_VALUE_GAP_MARGIN_S
 
 
 def unwrap_weeks(times):
@@ -166,23 +190,45 @@ def _face_value_gaps(times, period):
     return missing
 
 
-def _slots_from_stamps(stamps, period, clock_free=False):
-    """``(slots, share)``: row-order slots (multiples of ``period`` ns) for ``stamps`` (ns, one per epoch), and the
-    share of epochs whose stamp lies within the float32 rounding (plus CLOCK_ERROR_S) of its slot. ``clock_free``:
-    the receiver clock bias has been taken off the stamps.
+def _missing_epoch_steps(offset, period):
+    """Slots to skip at each epoch where the median ``offset`` (ns) steps by whole periods; zero elsewhere."""
+    n, window = len(offset), ROW_ORDER_WINDOW_EPOCHS
+    k = np.arange(n)
+    trailing = pd.Series(offset).rolling(window, min_periods=1).median().to_numpy()
+    before = np.r_[trailing[0], trailing[:-1]]  # median of the window that ends just before each epoch
+    after = trailing[np.minimum(k + window - 1, n - 1)]  # and of the window that starts at it
+    step = np.rint((after - before) / period).astype(np.int64)
+    # a median of a few epochs at either end of the file is one rounding error, not a level
+    step[(np.minimum(k, n - k) < ROW_ORDER_MIN_SIDE_EPOCHS)] = 0
+    found = np.flatnonzero(step)
+    # Largest steps first; each claims one window on either side. The step goes where
+    # the offsets before it fit the level before and those after it the level after.
+    # Steps are signed: where two gaps lie within a window of each other the first
+    # pass skips too many slots at one of them, and the next pass takes them back.
+    change = np.zeros(n, dtype=np.int64)
+    free = np.ones(n, dtype=bool)
+    for peak in found[np.argsort(-np.abs(after - before)[found], kind="stable")]:
+        if not free[peak]:
+            continue
+        free[max(peak - window, 0):peak + window] = False
+        a, b = max(peak - window // 2, 0), min(peak + window // 2 + 1, n)
+        early = np.r_[0, np.cumsum(np.abs(offset[a:b] - before[peak]))]
+        late = np.r_[0, np.cumsum(np.abs(offset[a:b] - after[peak])[::-1])][::-1]
+        change[min(a + int(np.argmin(early + late)), n - 1)] = step[peak]
+    return change
 
-    The stamps enter only through their offset from the row-order grid,
-    ``stamps - k * period`` for epoch ``k``: the float32 rounding of each stamp
-    plus whatever clock bias is left in it. Jumps between consecutive stamps that
-    the rounding cannot explain are outages and are skipped at face value
-    (``_face_value_gaps``). Then, where the median offset of the window after an
-    epoch exceeds that of the window before it by whole periods, epochs are
-    missing there and that many slots are skipped. Slower changes and steps of
-    less than half a period move no epoch, so one stamp that rounds late cannot
-    delay the epochs after it. The median offset left over fixes the first slot,
-    taken to lie within half a period (a tie goes to the earlier slot). Last,
-    single epochs left a period from their stamps are settled
-    (``_settle_single_epochs``).
+
+def _slots_from_stamps(stamps, period, clock_free=False):
+    """``(slots, share)`` for ``stamps`` (ns, one per epoch): the slot of each epoch, in multiples of ``period`` ns,
+    and the share of epochs whose stamp fits its slot within the float32 rounding.
+
+    ``clock_free`` says that the receiver clock bias has been taken off the stamps.
+    Epochs are placed by row order, and the stamps only show where epochs are
+    missing: first at jumps too long for the rounding (``_face_value_gaps``), then
+    where the median offset from the row-order grid steps by whole periods
+    (``_missing_epoch_steps``). One stamp that rounds late therefore cannot delay
+    the epochs after it. The median offset left over fixes the first slot, within
+    half a period (a tie goes to the earlier slot).
     """
     n, window = len(stamps), ROW_ORDER_WINDOW_EPOCHS
     k = np.arange(n)
@@ -191,29 +237,9 @@ def _slots_from_stamps(stamps, period, clock_free=False):
     gaps = np.cumsum(_face_value_gaps(stamps, period))
     offset -= gaps * period
     for _ in range(MAX_GAP_PASSES):
-        trailing = pd.Series(offset).rolling(window, min_periods=1).median().to_numpy()
-        before = np.r_[trailing[0], trailing[:-1]]  # median of the window that ends just before each epoch
-        after = trailing[np.minimum(k + window - 1, n - 1)]  # and of the window that starts at it
-        step = np.rint((after - before) / period).astype(np.int64)
-        # a median of a few epochs at either end of the file is one rounding error, not a level
-        step[(np.minimum(k, n - k) < ROW_ORDER_MIN_SIDE_EPOCHS)] = 0
-        found = np.flatnonzero(step)
-        if not found.size:
+        change = _missing_epoch_steps(offset, period)
+        if not change.any():
             break
-        # Largest steps first; each claims one window on either side. The step goes where
-        # the offsets before it fit the level before and those after it the level after.
-        # Steps are signed: where two gaps lie within a window of each other the first
-        # pass skips too many slots at one of them, and the next pass takes them back.
-        change = np.zeros(n, dtype=np.int64)
-        free = np.ones(n, dtype=bool)
-        for peak in found[np.argsort(-np.abs(after - before)[found], kind="stable")]:
-            if not free[peak]:
-                continue
-            free[max(peak - window, 0):peak + window] = False
-            a, b = max(peak - window // 2, 0), min(peak + window // 2 + 1, n)
-            early = np.r_[0, np.cumsum(np.abs(offset[a:b] - before[peak]))]
-            late = np.r_[0, np.cumsum(np.abs(offset[a:b] - after[peak])[::-1])][::-1]
-            change[min(a + int(np.argmin(early + late)), n - 1)] = step[peak]
         gaps += np.cumsum(change)
         offset -= np.cumsum(change) * period
     else:

@@ -29,15 +29,6 @@ def pseudorange_tec(P1_m, P2_m, f1_hz, f2_hz):
     return _tec_factor(f1_hz, f2_hz) * (P2_m - P1_m) / TECU
 
 
-def _repair_tec_pair(values, fs, threshold=TEC_SLIP_THRESHOLD_TECU):
-    """Repair the carrier and pseudorange TEC columns of an (n, 2) array independently."""
-    values = np.asarray(values, dtype=float)
-    return pd.DataFrame({
-        name: repair_discontinuities_pos(pd.Series(values[:, k]), fs=fs, threshold=threshold)[0]
-        for k, name in enumerate(("carrier", "pseudo"))
-    })
-
-
 def _segment_starts(time, carrier_valid, gap_ns):
     """True where a new leveling segment starts: after a time step or a carrier outage longer than ``gap_ns``.
 
@@ -61,13 +52,27 @@ def _float_column(df, column):
     return pd.to_numeric(df[column], errors="coerce").to_numpy(dtype=float)
 
 
+def _level_carrier_tec(carrier, pseudo, fs):
+    """Slip-repaired carrier TEC of one segment, shifted to the median of the pseudorange TEC (TECU).
+
+    All NaN where the two have no common epochs.
+    """
+    carrier = repair_discontinuities_pos(carrier, fs=fs, threshold=TEC_SLIP_THRESHOLD_TECU)[0].to_numpy()
+    common = np.isfinite(carrier) & np.isfinite(pseudo)
+    if not common.any():
+        return np.full(len(carrier), np.nan)
+    return carrier + (np.median(pseudo[common]) - np.median(carrier[common]))
+
+
 def add_tec_columns(df, pair="13", *, fs, max_gap=TEC_MAX_GAP, copy=True):
     """Add ``tec_cph{pair}`` and ``tec_rng{pair}`` in TECU for signals ``pair``, e.g. "12".
 
     Per PRN, data are split where the time step (or carrier outage) exceeds
-    ``max_gap``. Within each segment both series are slip-repaired and the
-    carrier TEC is shifted so its median matches the pseudorange TEC median at
-    common epochs; it is left NaN where there is no pseudorange overlap.
+    ``max_gap``. Within each segment the carrier TEC is slip-repaired and shifted
+    so its median matches the pseudorange TEC median at common epochs; it is left
+    NaN where there is no pseudorange overlap. The pseudorange TEC is not
+    repaired: its noise often exceeds the slip threshold, and removing those
+    steps would make the series drift by hundreds of TECU.
     Zero pseudoranges are set to NaN in ``df``. ``fs`` is the sampling rate in Hz.
     """
     if copy:
@@ -77,61 +82,20 @@ def add_tec_columns(df, pair="13", *, fs, max_gap=TEC_MAX_GAP, copy=True):
 
     for column in (f"rng{a}", f"rng{b}"):
         df[column] = df[column].mask(df[column].eq(0))
-    phi1_all = _float_column(df, f"cph{a}")
-    phi2_all = _float_column(df, f"cph{b}")
-    rng1_all = _float_column(df, f"rng{a}")
-    rng2_all = _float_column(df, f"rng{b}")
-    f1_all = _float_column(df, f"freq_{a}") * 1e6
-    f2_all = _float_column(df, f"freq_{b}") * 1e6
-    if "datetime" in df.columns:
-        time_all = pd.to_datetime(df["datetime"], errors="coerce").to_numpy(
-            dtype="datetime64[ns]"
-        ).astype("int64")
-    else:
-        time_all = None
+    f1_hz = _float_column(df, f"freq_{a}") * 1e6
+    f2_hz = _float_column(df, f"freq_{b}") * 1e6
+    f1_hz[f1_hz == f2_hz] = np.nan  # one frequency gives no TEC
+    carrier_raw = carrier_phase_tec(_float_column(df, f"cph{a}"), _float_column(df, f"cph{b}"), f1_hz, f2_hz)
+    pseudo = pseudorange_tec(_float_column(df, f"rng{a}"), _float_column(df, f"rng{b}"), f1_hz, f2_hz)
+    time_ns = pd.to_datetime(df["datetime"], errors="coerce").to_numpy(dtype="datetime64[ns]").astype("int64")
 
-    carrier_output = np.full(len(df), np.nan)
-    pseudo_output = np.full(len(df), np.nan)
-    for positions in df.groupby("prn", sort=False, observed=True).indices.values():
-        positions = np.asarray(positions, dtype="int64")
-        if time_all is not None:
-            positions = positions[np.argsort(time_all[positions], kind="stable")]
+    carrier = np.full(len(df), np.nan)
+    for pos in df.groupby("prn", sort=False, observed=True).indices.values():
+        pos = pos[np.argsort(time_ns[pos], kind="stable")]
+        new_segment = _segment_starts(time_ns[pos], np.isfinite(carrier_raw[pos]), gap_ns)
+        for segment in np.split(pos, np.flatnonzero(new_segment)):
+            carrier[segment] = _level_carrier_tec(carrier_raw[segment], pseudo[segment], fs)
 
-        f1_hz, f2_hz = f1_all[positions], f2_all[positions]
-        phi1, phi2 = phi1_all[positions], phi2_all[positions]
-        rng1, rng2 = rng1_all[positions], rng2_all[positions]
-        frequency_valid = np.isfinite(f1_hz) & np.isfinite(f2_hz) & (f1_hz != f2_hz)
-        carrier_valid = np.isfinite(phi1) & np.isfinite(phi2) & frequency_valid
-        pseudo_valid = np.isfinite(rng1) & np.isfinite(rng2) & frequency_valid
-
-        carrier_raw = np.full(len(positions), np.nan)
-        pseudo_raw = np.full(len(positions), np.nan)
-        carrier_raw[carrier_valid] = carrier_phase_tec(
-            phi1[carrier_valid], phi2[carrier_valid], f1_hz[carrier_valid], f2_hz[carrier_valid]
-        )
-        pseudo_raw[pseudo_valid] = pseudorange_tec(
-            rng1[pseudo_valid], rng2[pseudo_valid], f1_hz[pseudo_valid], f2_hz[pseudo_valid]
-        )
-
-        if time_all is None:
-            new_segment = np.zeros(len(positions), dtype=bool)
-        else:
-            new_segment = _segment_starts(time_all[positions], carrier_valid, gap_ns)
-
-        boundaries = np.r_[0, np.flatnonzero(new_segment), len(positions)]
-        for start, stop in zip(boundaries[:-1], boundaries[1:]):
-            repaired = _repair_tec_pair(
-                np.column_stack([carrier_raw[start:stop], pseudo_raw[start:stop]]), fs=fs
-            )
-            carrier, pseudo = repaired["carrier"], repaired["pseudo"]
-            common = carrier.notna() & pseudo.notna()
-            if common.any():
-                carrier = carrier + (pseudo[common].median() - carrier[common].median())
-            else:
-                carrier[:] = np.nan
-            carrier_output[positions[start:stop]] = carrier.to_numpy()
-            pseudo_output[positions[start:stop]] = pseudo.to_numpy()
-
-    df[f"tec_cph{pair}"] = carrier_output
-    df[f"tec_rng{pair}"] = pseudo_output
+    df[f"tec_cph{pair}"] = carrier
+    df[f"tec_rng{pair}"] = pseudo
     return df
