@@ -51,6 +51,9 @@ class UnsupportedFirmware(ValueError):
 
 
 def _records(buf, dtype, offset=0):
+    n_extra_bytes = (len(buf) - offset) % dtype.itemsize
+    if n_extra_bytes:
+        logger.warning("file is truncated: dropping %d bytes of an incomplete last record", n_extra_bytes)
     return pd.DataFrame(np.frombuffer(buf, dtype, count=(len(buf) - offset) // dtype.itemsize,
                                       offset=offset))
 
@@ -93,6 +96,14 @@ def normalise_geometry(df):
     return df
 
 
+def _data_member(zf):
+    """Name of the receiver file in an open zip archive."""
+    members = [name for name in zf.namelist() if name.lower().endswith((".bin", ".dat"))]
+    if len(members) != 1:
+        raise ValueError(f"expected one .bin or .dat file in {zf.filename}, found {len(members)}")
+    return members[0]
+
+
 def read_raw(path):
     """Raw ``.bin``/``.bin.zip`` file -> ``(frame, leap seconds)``; ``datetime`` is UTC.
 
@@ -107,7 +118,7 @@ def read_raw(path):
         )
     if path.endswith(".zip"):
         with zipfile.ZipFile(path) as zf:
-            buf = zf.read(zf.namelist()[0])
+            buf = zf.read(_data_member(zf))
     else:
         with open(path, "rb") as f:
             buf = f.read()

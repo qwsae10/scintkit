@@ -59,6 +59,18 @@ def test_v326_times_continue_across_the_gps_week_boundary(tmp_path):
     assert df["datetime"].iloc[-1] - df["datetime"].iloc[0] < pd.Timedelta(minutes=1)
 
 
+def test_truncated_file_and_extra_zip_members(tmp_path, caplog):
+    path = tmp_path / V326F.name
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("a_readme.txt", "not data")
+        zf.writestr("file.bin", _raw_bytes(V326F)[: 64 + 100 * V326_RECORD.itemsize + 30])
+
+    df, _ = read_raw(path)
+
+    assert len(df) == 100
+    assert "truncated" in caplog.text
+
+
 def test_v325_reader_drops_glonass_svid_255_and_channel_3():
     buf = _raw_bytes(V325)
     records = np.frombuffer(buf, V325_RECORD, count=len(buf) // V325_RECORD.itemsize)
