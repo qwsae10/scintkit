@@ -2,15 +2,16 @@
 """Atomically recompute TEC columns in existing level-2 Parquet files."""
 
 import argparse
-import os
 from pathlib import Path
 
 import pandas as pd
 
+from scintkit import schema
 from scintkit.tec import add_tec_columns
 
 
-def reprocess_file(path: Path, compression: str = "brotli") -> dict[str, int]:
+def reprocess_file(path: Path) -> dict[str, int]:
+    metadata = schema.read_metadata(path)
     frame = pd.read_parquet(path)
     counts = {}
 
@@ -29,18 +30,7 @@ def reprocess_file(path: Path, compression: str = "brotli") -> dict[str, int]:
             counts[f"tec_cph{pair}"] = int(frame[f"tec_cph{pair}"].notna().sum())
             counts[f"tec_rng{pair}"] = int(frame[f"tec_rng{pair}"].notna().sum())
 
-    temporary = path.with_name(f".{path.name}.tec-reprocess.tmp")
-    try:
-        frame.to_parquet(
-            temporary,
-            compression=compression,
-            compression_level=6 if compression == "brotli" else None,
-            index=False,
-        )
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
-
+    schema.write(frame, path, metadata)
     return counts
 
 
