@@ -137,7 +137,8 @@ of receiver noise following Van Dierendonck et al. (1993). `s4_detrended` is
 computed after a centered 10 s moving average was removed from the
 carrier-to-noise density ratio. `tau` is the decorrelation time, defined as
 the first lag at which the normalized autocorrelation of the linear intensity
-falls below 0.5. It requires at least 50 s of valid samples in the minute.
+falls below 0.5. Samples are placed by their time, so gaps do not shorten the
+lags. It requires at least 50 s of valid samples in the minute.
 
 ## 6. Total electron content
 

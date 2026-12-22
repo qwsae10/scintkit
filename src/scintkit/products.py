@@ -55,6 +55,7 @@ def minute_products(df, fs, n_dropped=0):
     order = np.argsort(number, kind="stable")
     rows = np.split(order, np.flatnonzero(np.diff(number[order])) + 1)
 
+    time_ns = df["datetime"].to_numpy("datetime64[ns]").astype(np.int64)
     minute = pd.DataFrame({key.name: key.to_numpy()[[r[0] for r in rows]] for key in keys})
     for i in channels(df):
         df = add_detrended_snr(df, i=i)
@@ -64,7 +65,7 @@ def minute_products(df, fs, n_dropped=0):
         minute[f"s4_{i}"] = [compute_s4(snr[r]) for r in rows]
         minute[f"s4_corrected_{i}"] = [compute_s4_corrected(snr[r]) for r in rows]
         minute[f"s4_detrended_{i}"] = [compute_s4(snr_detrended[r]) for r in rows]
-        minute[f"tau_{i}"] = [compute_tau(snr[r], fs) for r in rows]
+        minute[f"tau_{i}"] = [compute_tau(snr[r], time_ns[r], fs) for r in rows]
         minute[f"sigma_phi_{i}"] = [compute_sigma_phi(phase[r]) for r in rows]
         minute[f"n_s4_{i}"] = _count(number, ~np.isnan(snr), n_minutes)
         minute[f"n_sigphi_{i}"] = _count(number, ~np.isnan(phase), n_minutes)

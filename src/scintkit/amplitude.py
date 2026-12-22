@@ -58,17 +58,36 @@ def compute_s4_corrected(snr):
     return np.sqrt(val) if val > 0 else 0
 
 
-def compute_tau(snr, fs):
+def _autocorrelation(x):
+    """Sum of lagged products of ``x`` for lags 0, 1, ... samples."""
+    return np.correlate(x, x, mode="full")[len(x) - 1:]
+
+
+def compute_tau(snr, time_ns, fs):
     """Decorrelation time (s): the first lag at which the normalized autocorrelation of the
     linear intensity 10**(snr/10) drops below 0.5.
 
+    Samples are placed by their time, so a gap does not shorten the lags across it.
     NaN with fewer than MIN_TAU_SECONDS * fs samples, flat input, or no such lag.
     """
+    valid = ~np.isnan(snr)
     snr = _valid(snr)
     if len(snr) < MIN_TAU_SECONDS * fs or len(np.unique(snr)) < MIN_UNIQUE_SNR:
         return np.nan
     intensity = 10 ** (snr / 10)
-    x = intensity - intensity.mean()
-    ac = np.correlate(x, x, mode="full")[len(x) - 1:]
+    deviation = intensity - intensity.mean()
+    time_ns = time_ns[valid]
+    slot = np.rint((time_ns - time_ns.min()) * fs / 1e9).astype(int)
+    n_slots = slot.max() + 1
+    x = np.zeros(n_slots)
+    x[slot] = deviation
+    ac = _autocorrelation(x)
+    if len(snr) < n_slots:
+        # Fewer sample pairs contribute where samples are missing, so scale each lag to a full set of pairs.
+        present = np.zeros(n_slots)
+        present[slot] = 1
+        n_pairs = _autocorrelation(present)
+        n_pairs[n_pairs == 0] = np.nan
+        ac = ac * np.arange(n_slots, 0, -1) / n_pairs
     below = np.flatnonzero(ac < TAU_CORRELATION_LEVEL * ac[0])
     return below[0] / fs if len(below) else np.nan

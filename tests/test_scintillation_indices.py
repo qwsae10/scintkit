@@ -8,6 +8,10 @@ from scintkit.products import compute_products
 FS = 20
 
 
+def _time_ns(seconds):
+    return np.rint(seconds * 1e9).astype(np.int64)
+
+
 def _snr_db(intensity):
     return pd.Series(10 * np.log10(intensity))
 
@@ -36,9 +40,19 @@ def test_missing_samples_are_left_out_of_s4():
 def test_tau_is_the_lag_where_the_autocorrelation_drops_below_half():
     # The autocorrelation of a 5 s cosine is cos(2 pi lag / 5) apart from the finite minute; 0.5 is at 5/6 s.
     t = np.arange(60 * FS) / FS
-    tau = compute_tau(_snr_db(1e4 * (1 + 0.2 * np.cos(2 * np.pi * t / 5))), FS)
+    tau = compute_tau(_snr_db(1e4 * (1 + 0.2 * np.cos(2 * np.pi * t / 5))), _time_ns(t), FS)
     assert abs(tau - 5 / 6) <= 1 / FS
-    assert np.isnan(compute_tau(pd.Series(np.full(1200, 40.0)), FS))
+    assert np.isnan(compute_tau(np.full(1200, 40.0), _time_ns(t), FS))
+
+
+def test_tau_is_not_shortened_by_missing_samples():
+    t = np.arange(60 * FS) / FS
+    snr = _snr_db(1e4 * (1 + 0.2 * np.cos(2 * np.pi * t / 5)))
+    received = t % 7 > 1  # one second missing in every seven
+    tau = compute_tau(snr[received], _time_ns(t[received]), FS)
+    assert abs(tau - 5 / 6) <= 1 / FS
+    blanked = compute_tau(snr.where(received), _time_ns(t), FS)
+    assert blanked == tau
 
 
 def _phase_frame(minutes=10, n_satellites=7):
