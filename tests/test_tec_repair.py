@@ -137,3 +137,17 @@ def test_pseudorange_noise_above_the_slip_threshold_does_not_shift_the_tec():
     assert np.abs(result["tec_cph12"] - 30).max() < 0.5
     expected = pseudorange_tec(frame["rng1"], frame["rng2"], 1575.42e6, 1227.60e6)
     np.testing.assert_allclose(result["tec_rng12"], expected)
+
+
+def test_carrier_jump_across_missing_samples_is_removed():
+    # The same jump must be removed whether the missing samples are NaN rows or absent rows.
+    frame = _noisy_tec_frame()
+    after = np.arange(len(frame)) >= 6000
+    frame.loc[after, "cph1"] += 500.0
+    missing = np.arange(5990, 6000)
+    absent = add_tec_columns(frame.drop(index=missing), pair="12", fs=10)
+    frame.loc[missing, ["cph1", "cph2"]] = np.nan
+    nan_rows = add_tec_columns(frame, pair="12", fs=10)
+    assert np.abs(absent["tec_cph12"] - 30).max() < 0.01
+    assert nan_rows.loc[missing, "tec_cph12"].isna().all()
+    assert np.abs(nan_rows["tec_cph12"].dropna() - 30).max() < 0.01

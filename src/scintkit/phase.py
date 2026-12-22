@@ -25,13 +25,15 @@ logger = logging.getLogger(__name__)
 def repair_discontinuities_pos(vec, fs, threshold=1, svid=None):
     """Remove steps larger than ``threshold`` from a series sampled at ``fs`` Hz.
 
-    Returns ``(repaired, slip_mask, n_slips)``. Each contiguous finite block is
-    rebuilt from its first value; arcs with too many slips are returned as is.
+    Returns ``(repaired, slip_mask, n_slips)``. Missing samples stay missing, and
+    a step across them is treated like a step between adjacent samples. A series
+    with too many slips is returned as is.
     """
-    y = pd.Series(vec).copy()
-    finite = y.notna().to_numpy()
-    if not finite.any():
-        return y, pd.Series(False, index=y.index), 0
+    vec = pd.Series(vec)
+    y = vec.dropna()
+    slip_mask = pd.Series(False, index=vec.index)
+    if y.empty:
+        return vec, slip_mask, 0
 
     window = int(REPAIR_WINDOW_S * fs)
     delt = y.diff()
@@ -44,27 +46,17 @@ def repair_discontinuities_pos(vec, fs, threshold=1, svid=None):
     )
     residual = (delt - trend).abs()
     good = residual.le(threshold) | residual.isna()
-    slip_mask = ~good
+    slip_mask[y.index] = ~good
     n_slips = int(slip_mask.sum())
 
     if n_slips / len(vec) > MAX_SLIP_FRACTION and len(vec) > 10:
         logger.debug("many cycle slips for %s: %d/%d", svid, n_slips, len(vec))
-        return pd.Series(vec), slip_mask, n_slips
+        return vec, slip_mask, n_slips
 
-    delt_clean = delt.where(good, np.nan)
-    result = pd.Series(np.nan, index=y.index, dtype=float)
-    padded = np.r_[False, finite, False]
-    starts = np.flatnonzero(~padded[:-1] & padded[1:])
-    stops = np.flatnonzero(padded[:-1] & ~padded[1:])
-    for start, stop in zip(starts, stops):
-        result.iloc[start] = y.iloc[start]
-        if start + 1 < stop:
-            increments = delt_clean.iloc[start + 1:stop].interpolate(
-                limit_direction="both"
-            ).fillna(0.0)
-            result.iloc[start + 1:stop] = (y.iloc[start] + increments.cumsum()).to_numpy()
-
-    return result, slip_mask, n_slips
+    increments = delt.where(good).iloc[1:].interpolate(limit_direction="both").fillna(0.0)
+    repaired = y.copy()
+    repaired.iloc[1:] = y.iloc[0] + increments.cumsum()
+    return repaired.reindex(vec.index), slip_mask, n_slips
 
 
 def filter_signal_cascaded(x, f_N=HIGHPASS_CUTOFF_HZ, fs=10):
