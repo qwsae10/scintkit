@@ -87,3 +87,21 @@ def test_a_phase_with_too_many_slips_is_flagged():
     out = process_phases(df, FS)
     flagged = out.groupby("prn")["edgegap_mask_cph1"].mean()
     assert flagged["G04"] == 1 and flagged["G03"] < 1
+
+
+def test_a_short_outage_is_masked_like_a_missing_sample():
+    df = _phase_frame()
+    outage = (df["prn"] == "G03") & df["epoch"].between(6000, 6019)  # 1 s at minute 5
+    absent = process_phases(df[~outage].reset_index(drop=True), FS)
+    near = (absent["prn"] == "G03") & absent["epoch"].between(6000 - 180 * FS, 6019 + 180 * FS)
+    assert absent.loc[near, "edgegap_mask_cph1"].all()
+    others = absent["epoch"].between(4000, 8000) & absent["prn"].ne("G03")
+    assert not absent.loc[others, "edgegap_mask_cph1"].any()
+
+
+def test_float32_time_stamps_off_the_grid_are_not_gaps():
+    df = _phase_frame()
+    ns = df["datetime"].astype("int64")
+    df["datetime"] = pd.to_datetime((ns / 62_500_000).round().astype("int64") * 62_500_000)
+    out = process_phases(df, FS)
+    assert not out.loc[out["epoch"].between(4000, 8000), "edgegap_mask_cph1"].any()

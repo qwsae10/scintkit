@@ -59,6 +59,17 @@ def receiver_epochs(df):
     return np.cumsum(boundary) - 1
 
 
+def longest_continuous_step_s(time_ns, fs):
+    """Longest time step (s) between two samples of one satellite with nothing missing between them.
+
+    Times that fix_epochs could not place on the 1/fs grid keep their float32
+    rounding, so a longer step is allowed for them.
+    """
+    if np.all(time_ns % round(1e9 / fs) == 0):
+        return 1.5 / fs
+    return 1 / fs + 2 * FLOAT32_TOW_MAX_ERROR_S + FACE_VALUE_GAP_MARGIN_S
+
+
 def unwrap_weeks(times):
     """Undo the 7-day jump back at a GPS week boundary (ns); ValueError if time still runs backwards."""
     times = times + np.r_[0, np.cumsum(np.diff(times) < -WEEK_NS // 2)] * WEEK_NS

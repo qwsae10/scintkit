@@ -9,7 +9,6 @@ from scipy import signal
 from scintkit.constants import (
     CLOCK_ELEVATION_MASK_DEG,
     CYCLE_SLIP_THRESHOLD_RAD,
-    EDGE_GAP_S,
     EDGE_PAD_S,
     HIGHPASS_CUTOFF_HZ,
     L1_FREQUENCY_MHZ,
@@ -18,6 +17,7 @@ from scintkit.constants import (
 )
 
 from scintkit.formatting import channels
+from scintkit.timing import longest_continuous_step_s
 
 logger = logging.getLogger(__name__)
 
@@ -69,8 +69,8 @@ def filter_signal_cascaded(x, f_N=HIGHPASS_CUTOFF_HZ, fs=10):
     return y
 
 
-def make_edge_gap_mask(time, phase, fs, gap_seconds=EDGE_GAP_S, pad_seconds=EDGE_PAD_S):
-    """True within ``pad_seconds`` of arc ends, time gaps and missing phase samples."""
+def make_edge_gap_mask(time, phase, fs, longest_step_s, pad_seconds=EDGE_PAD_S):
+    """True within ``pad_seconds`` of arc ends, time steps above ``longest_step_s`` and missing phase samples."""
     phase = np.asarray(phase, dtype=float)
     n = len(phase)
     mask = np.zeros(n, dtype=bool)
@@ -79,7 +79,7 @@ def make_edge_gap_mask(time, phase, fs, gap_seconds=EDGE_GAP_S, pad_seconds=EDGE
 
     pad = int(round(fs * pad_seconds))
     dt = pd.Series(pd.to_datetime(time)).diff().dt.total_seconds().to_numpy()
-    break_idx = np.where((dt > gap_seconds) | ~np.isfinite(phase))[0]
+    break_idx = np.where((dt > longest_step_s) | ~np.isfinite(phase))[0]
     for p in [0, n - 1, *break_idx.tolist()]:
         mask[max(0, p - pad):min(n, p + pad + 1)] = True
     return mask
@@ -98,7 +98,8 @@ def highpass_phase(df, fs, in_col="cph1", out_col="detrended_cph1", tr=CYCLE_SLI
     df[mask_col] = False
 
     phase_all = df[in_col].to_numpy(dtype=float)
-    time_all = df["datetime"].to_numpy()
+    time_all = df["datetime"].to_numpy("datetime64[ns]")
+    longest_step_s = longest_continuous_step_s(time_all.view(np.int64), fs)
     out_loc, slip_loc, mask_loc = (df.columns.get_loc(c) for c in (out_col, slip_col, mask_col))
 
     for prn, pos in df.groupby("prn", sort=False).indices.items():
@@ -121,7 +122,7 @@ def highpass_phase(df, fs, in_col="cph1", out_col="detrended_cph1", tr=CYCLE_SLI
         df.iloc[pos, out_loc] = filtered
         df.iloc[pos, slip_loc] = slip_mask
         # A phase that could not be repaired is flagged like an unsettled filter, for the whole file.
-        df.iloc[pos, mask_loc] = True if too_many_slips else make_edge_gap_mask(time_all[pos], phase, fs=fs)
+        df.iloc[pos, mask_loc] = too_many_slips | make_edge_gap_mask(time_all[pos], phase, fs, longest_step_s)
 
     return df
 
