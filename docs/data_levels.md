@@ -88,7 +88,8 @@ in GPS time. scintkit converts them to UTC when they are read.
 
 A flag of 0 means that the product passed the automatic checks. A flag of 1
 means that the product should not be used without review. Here `fs` is the
-sampling rate in hertz.
+sampling rate in hertz. For a receiver that drops one sample every second, one
+sample less per second is expected.
 
 `sigma_phi_quality_flag` is set to 1 when any of the following conditions is
 true.

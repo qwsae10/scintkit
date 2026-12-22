@@ -31,9 +31,11 @@ logger = logging.getLogger(__name__)
 WEEK_NS = 7 * 86400 * 10**9
 
 
-def detect_sampling_rate(df):
-    """Sampling rate (Hz): the modal number of samples per satellite-second.
+def detect_sampling(df):
+    """``(sampling rate in Hz, samples dropped in every second)`` from the modal samples per satellite-second.
 
+    One ScintPi 4 drops one of its 50 samples every second: it has 49 samples
+    per second on a 20 ms grid. Its rate is 50 Hz, with one regular drop.
     Raises ValueError when the frame is empty or no count dominates.
     """
     counts = df.groupby([df["datetime"].dt.floor("1s"), "cons", "svid"], observed=True).size()
@@ -42,7 +44,18 @@ def detect_sampling_rate(df):
     share = counts.value_counts(normalize=True)
     if share.iloc[0] < MIN_MODAL_FRACTION:
         raise ValueError(f"no dominant samples-per-second count: {share.head(3).to_dict()}")
-    return float(share.index[0])
+    count = int(share.index[0])
+    if 10**9 % count:  # no whole-nanosecond period, so not a sampling rate of the receivers
+        steps = np.diff(np.unique(df["datetime"].to_numpy("datetime64[ns]").view(np.int64)))
+        periods, n_steps = np.unique(steps, return_counts=True)
+        if periods[n_steps.argmax()] * (count + 1) == 10**9:
+            return float(count + 1), 1
+    return float(count), 0
+
+
+def detect_sampling_rate(df):
+    """Sampling rate (Hz) from the data, see ``detect_sampling``."""
+    return detect_sampling(df)[0]
 
 
 def receiver_epochs(df):
@@ -59,15 +72,15 @@ def receiver_epochs(df):
     return np.cumsum(boundary) - 1
 
 
-def longest_continuous_step_s(time_ns, fs):
-    """Longest time step (s) between two samples of one satellite with nothing missing between them.
+def longest_continuous_step_s(time_ns, fs, n_dropped=0):
+    """Longest time step (s) between two samples of one satellite that is not a gap.
 
-    Times that fix_epochs could not place on the 1/fs grid keep their float32
+    ``n_dropped`` samples missing in a row are allowed (see detect_sampling). Times that fix_epochs could not place on the 1/fs grid keep their float32
     rounding, so a longer step is allowed for them.
     """
     if np.all(time_ns % round(1e9 / fs) == 0):
-        return 1.5 / fs
-    return 1 / fs + 2 * FLOAT32_TOW_MAX_ERROR_S + FACE_VALUE_GAP_MARGIN_S
+        return (1.5 + n_dropped) / fs
+    return (1 + n_dropped) / fs + 2 * FLOAT32_TOW_MAX_ERROR_S + FACE_VALUE_GAP_MARGIN_S
 
 
 def unwrap_weeks(times):

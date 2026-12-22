@@ -3,6 +3,7 @@ import pandas as pd
 
 from scintkit.amplitude import compute_s4, compute_s4_corrected, compute_tau
 from scintkit.phase import process_phases
+from scintkit.products import compute_products
 
 FS = 20
 
@@ -105,3 +106,25 @@ def test_float32_time_stamps_off_the_grid_are_not_gaps():
     df["datetime"] = pd.to_datetime((ns / 62_500_000).round().astype("int64") * 62_500_000)
     out = process_phases(df, FS)
     assert not out.loc[out["epoch"].between(4000, 8000), "edgegap_mask_cph1"].any()
+
+
+def test_a_receiver_that_drops_one_sample_per_second_is_processed_at_its_true_rate():
+    n = 10 * 60 * 50
+    t = np.arange(n) / 50
+    satellites = [pd.DataFrame({
+        "datetime": pd.Timestamp("2026-01-07") + pd.to_timedelta(np.arange(n) * 20, unit="ms"),
+        "cons": 0, "svid": svid, "elev": 40.0, "azim": 10.0, "snr1": 45.0, "snr2": 42.0,
+        "cph1": 1e8 + 700.0 * svid * t + (0.05 * np.sin(2 * np.pi * 0.12 * t) if svid == 1 else 0),
+        "cph2": 8e7 + 545.45 * svid * t, "rng1": 2.2e7, "rng2": 2.2e7 + 5,
+    }) for svid in range(1, 8)]
+    full = pd.concat(satellites).sort_values(["datetime", "svid"], kind="stable").reset_index(drop=True)
+    dropped = full[(np.arange(len(full)) // 7) % 50 != 17].reset_index(drop=True)
+
+    _, minute_full, _ = compute_products(full)
+    _, minute, fs = compute_products(dropped)
+
+    assert fs == 50
+    settled = minute["sigma_phi_quality_flag_1"].eq(0)
+    assert settled.sum() == 2 * 7  # minutes 4 and 5, more than 180 s from both ends
+    assert minute.loc[settled, "n_s4_1"].eq(49 * 60).all()
+    np.testing.assert_allclose(minute.loc[settled, "sigma_phi_1"], minute_full.loc[settled, "sigma_phi_1"], rtol=2e-3)

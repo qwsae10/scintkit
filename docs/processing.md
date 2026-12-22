@@ -57,7 +57,10 @@ a shift or a missing epoch. Without pseudoranges the bias is taken to be smaller
 than half a sampling interval and a warning is logged.
 
 The sampling rate is detected from the data as the most common number of
-samples per satellite and second.
+samples per satellite and second. One ScintPi 4 receiver drops one of its 50
+samples every second. Such data are processed at 50 Hz: the dropped sample is
+interpolated for the phase filter, and it is not counted as missing in the
+quality flags.
 
 ## 3. Signals and frequencies
 

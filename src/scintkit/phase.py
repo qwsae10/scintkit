@@ -85,11 +85,25 @@ def make_edge_gap_mask(time, phase, fs, longest_step_s, pad_seconds=EDGE_PAD_S):
     return mask
 
 
+def _filter_positions(time_ns, fs, n_dropped, longest_step_s):
+    """Position of every sample of one satellite in the series that is filtered.
+
+    A regularly dropped sample leaves an empty position, so that the filter sees
+    the true time between samples. A gap leaves none, because it is masked.
+    """
+    if n_dropped == 0:
+        return np.arange(len(time_ns))
+    steps = np.diff(time_ns) * fs / 1e9
+    steps = np.where(steps > longest_step_s * fs, 1, np.rint(steps)).astype(int)
+    return np.r_[0, np.cumsum(steps)]
+
+
 def highpass_phase(df, fs, in_col="cph1", out_col="detrended_cph1", tr=CYCLE_SLIP_THRESHOLD_RAD,
-                   f_N=HIGHPASS_CUTOFF_HZ):
+                   f_N=HIGHPASS_CUTOFF_HZ, n_dropped=0):
     """Add slip-repaired, high-pass filtered phase in radians, plus slip and edge masks.
 
     Writes ``out_col``, ``cycleslips_*`` and ``edgegap_mask_*``; ``fs`` in Hz.
+    ``n_dropped`` is the number of samples the receiver drops every second.
     """
     slip_col = out_col.replace("detrended", "cycleslips")
     mask_col = out_col.replace("detrended", "edgegap_mask")
@@ -99,7 +113,7 @@ def highpass_phase(df, fs, in_col="cph1", out_col="detrended_cph1", tr=CYCLE_SLI
 
     phase_all = df[in_col].to_numpy(dtype=float)
     time_all = df["datetime"].to_numpy("datetime64[ns]")
-    longest_step_s = longest_continuous_step_s(time_all.view(np.int64), fs)
+    longest_step_s = longest_continuous_step_s(time_all.view(np.int64), fs, n_dropped)
     out_loc, slip_loc, mask_loc = (df.columns.get_loc(c) for c in (out_col, slip_col, mask_col))
 
     for prn, pos in df.groupby("prn", sort=False).indices.items():
@@ -109,14 +123,17 @@ def highpass_phase(df, fs, in_col="cph1", out_col="detrended_cph1", tr=CYCLE_SLI
             continue
 
         # Interpolate across missing samples so the filter sees a continuous arc.
-        phase_rad = pd.Series(phase).interpolate(limit_direction="both") * 2 * np.pi
+        positions = _filter_positions(time_all[pos].view(np.int64), fs, n_dropped, longest_step_s)
+        phase_rad = np.full(positions[-1] + 1, np.nan)
+        phase_rad[positions] = phase
+        phase_rad = pd.Series(phase_rad).interpolate(limit_direction="both") * 2 * np.pi
         repaired, cycleslips, too_many_slips = repair_discontinuities_pos(phase_rad, fs=fs, threshold=tr, svid=prn)
 
         filtered = np.asarray(
             filter_signal_cascaded(repaired.to_numpy(dtype=float), f_N=f_N, fs=fs), dtype=float
-        )
+        )[positions]
         filtered[~finite] = np.nan
-        slip_mask = cycleslips.to_numpy(dtype=bool)
+        slip_mask = cycleslips.to_numpy(dtype=bool)[positions]
         slip_mask[~finite] = False
 
         df.iloc[pos, out_loc] = filtered
@@ -127,11 +144,12 @@ def highpass_phase(df, fs, in_col="cph1", out_col="detrended_cph1", tr=CYCLE_SLI
     return df
 
 
-def highpass_all_phases(df, fs, tr=CYCLE_SLIP_THRESHOLD_RAD):
+def highpass_all_phases(df, fs, tr=CYCLE_SLIP_THRESHOLD_RAD, n_dropped=0):
     """Detrend ``cph1``, ``cph2`` (and ``cph3`` if present); the slip threshold scales with frequency."""
     for i in channels(df):
         scaled_tr = tr * df[f"freq_{i}"].median() / L1_FREQUENCY_MHZ
-        df = highpass_phase(df, fs, in_col=f"cph{i}", out_col=f"detrended_cph{i}", tr=scaled_tr)
+        df = highpass_phase(df, fs, in_col=f"cph{i}", out_col=f"detrended_cph{i}", tr=scaled_tr,
+                            n_dropped=n_dropped)
     return df
 
 
@@ -167,8 +185,8 @@ def clock_correction(df):
     return df
 
 
-def process_phases(df, fs, tr=CYCLE_SLIP_THRESHOLD_RAD):
+def process_phases(df, fs, tr=CYCLE_SLIP_THRESHOLD_RAD, n_dropped=0):
     """Detrend every channel's phase at ``fs`` Hz and remove the common receiver clock."""
-    df = highpass_all_phases(df, fs, tr)
+    df = highpass_all_phases(df, fs, tr, n_dropped)
     df = estimate_clock(df)
     return clock_correction(df)
