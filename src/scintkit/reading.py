@@ -98,9 +98,11 @@ def normalise_geometry(df):
 
 def _data_member(zf):
     """Name of the receiver file in an open zip archive."""
-    members = [name for name in zf.namelist() if name.lower().endswith((".bin", ".dat"))]
+    members = [name for name in zf.namelist() if not name.startswith("__MACOSX/")]
+    if len(members) > 1:
+        members = [name for name in members if name.lower().endswith((".bin", ".dat"))]
     if len(members) != 1:
-        raise ValueError(f"expected one .bin or .dat file in {zf.filename}, found {len(members)}")
+        raise ValueError(f"expected one receiver file in {zf.filename}, found {len(members)}")
     return members[0]
 
 
