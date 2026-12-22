@@ -1,6 +1,7 @@
 """Scan the raw-data archive for days on which each station delivered files."""
 
 import glob
+import logging
 import os
 import re
 
@@ -9,6 +10,8 @@ import pandas as pd
 
 from scintkit import filenames
 from scintkit.stations import load_station_codes
+
+logger = logging.getLogger(__name__)
 
 MAX_MATCH_DEGREES = 0.02  # file coordinates must be this close to a station
 
@@ -32,7 +35,7 @@ def load_targets(csv_path=None):
     stations = stations.dropna(subset=["Latitude", "Longitude"])
 
     targets = []
-    for idx, row in stations.iterrows():
+    for _, row in stations.iterrows():
         lat, lon = float(row["Latitude"]), float(row["Longitude"])
         if abs(lat) < 0.001 and abs(lon) < 0.001:
             continue
@@ -40,7 +43,6 @@ def load_targets(csv_path=None):
         station_type = str(row["Type"]).strip().upper() if pd.notnull(row["Type"]) else ""
         prefix = str(row["SC4 Prefix"]).strip().lower() if pd.notna(row["SC4 Prefix"]) else ""
         targets.append({
-            "csv_index": idx,
             "name": str(row["Station Location"]).strip(),
             "lat": lat,
             "lon": lon,
@@ -51,13 +53,13 @@ def load_targets(csv_path=None):
         })
 
     targets.sort(key=lambda t: t["lat"], reverse=True)
-    print(f"Loaded {len(targets)} target rows.")
+    logger.info("loaded %d stations", len(targets))
     return targets
 
 
 def scan_legacy_files(plot_targets, cutoff, base_dir):
     """Mark days with ScintPi 2/3 files, matched to stations by coordinates and version."""
-    print("Scanning legacy ScintPi 2/3 files...")
+    logger.info("scanning ScintPi 2/3 files")
     pattern = os.path.join(base_dir, "*", "*")
     paths = glob.glob(f"{pattern}.bin.zip") + glob.glob(f"{pattern}.dat.zip")
     cutoff_day = cutoff.normalize()
@@ -88,29 +90,23 @@ def scan_legacy_files(plot_targets, cutoff, base_dir):
             best["valid_times"].add(day)
 
 
-def scan_sc4_files(plot_targets, cutoff, base_dir, sc4_dict=None):
-    """Mark days with ScintPi 4 files, matched by the SC4 prefixes in the targets.
-
-    ``sc4_dict`` ({prefix: station code}) overrides the prefixes from the targets.
-    """
-    print("Scanning ScintPi 4 files...")
-    if sc4_dict is None:
-        sc4_dict = {}
-        for target in plot_targets:
-            prefix = target.get("sc4_prefix")
-            if not prefix:
-                continue
-            if sc4_dict.setdefault(prefix, target["code"]) != target["code"]:
-                raise ValueError(f"SC4 prefix {prefix!r} maps to multiple station codes")
-    else:
-        sc4_dict = {str(p).strip().lower(): code for p, code in sc4_dict.items()}
+def scan_sc4_files(plot_targets, cutoff, base_dir):
+    """Mark days with ScintPi 4 files, matched by the SC4 prefixes in the targets."""
+    logger.info("scanning ScintPi 4 files")
+    code_by_prefix = {}
+    for target in plot_targets:
+        prefix = target["sc4_prefix"]
+        if not prefix:
+            continue
+        if code_by_prefix.setdefault(prefix, target["code"]) != target["code"]:
+            raise ValueError(f"SC4 prefix {prefix!r} maps to multiple station codes")
 
     by_code = {}
     for target in plot_targets:
         by_code.setdefault(target["code"], target)
     cutoff_day = cutoff.normalize()
 
-    for prefix, code in sc4_dict.items():
+    for prefix, code in code_by_prefix.items():
         target = by_code.get(code)
         if target is None:
             continue
@@ -129,7 +125,7 @@ def scan_septentrio_files(plot_targets, cutoff, base_dir):
     ``DDD`` is the day of year, ``N`` the session number, ``YY`` the two-digit
     year. Applies to the single target whose version is ``SEPT``.
     """
-    print("Scanning Septentrio files...")
+    logger.info("scanning Septentrio files")
     sept_targets = [t for t in plot_targets if t["version"] == "SEPT"]
     if len(sept_targets) != 1:
         raise ValueError(f"expected exactly one SEPT target, found {len(sept_targets)}")

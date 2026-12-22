@@ -1,6 +1,7 @@
 """Scan the archive, plot station availability, and email the plot."""
 
 import argparse
+import logging
 import os
 
 import pandas as pd
@@ -35,6 +36,7 @@ def parse_args(argv=None):
 
 def main(argv=None):
     args = parse_args(argv)
+    logging.basicConfig(level=logging.INFO)
     now = pd.Timestamp.now("UTC").tz_localize(None)  # file names carry UTC
     cutoff = now - pd.DateOffset(months=args.months)
     output = args.output or f"stations_availability_lvl3_{now:%Y_%m_%d}.png"

@@ -1,9 +1,13 @@
 """Per-station data availability chart."""
 
+import logging
+
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
 import matplotlib.patches as mpatches
 import pandas as pd
+
+logger = logging.getLogger(__name__)
 
 COLOR_MISSING = "#ff9999"
 COLOR_PRESENT = "#66cc66"
@@ -55,5 +59,5 @@ def generate_availability_plot(plot_targets, cutoff, now, output_path):
     fig.tight_layout(rect=[0, 0, 1, 0.97])
 
     fig.savefig(output_path, dpi=300, bbox_inches='tight', facecolor='white')
-    print(f"Saved figure: {output_path}")
+    logger.info("wrote %s", output_path)
     plt.close(fig)
