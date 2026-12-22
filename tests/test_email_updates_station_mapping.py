@@ -78,3 +78,13 @@ def test_scan_septentrio_files_parses_doy_and_ignores_invalid_files(monkeypatch)
         pd.Timestamp("2026-07-02"),
         pd.Timestamp("2026-07-03"),
     }
+
+
+def test_a_file_marks_every_receiver_at_the_nearest_coordinates(tmp_path):
+    folder = tmp_path / "campina_grande"
+    folder.mkdir()
+    (folder / "scintpi3_20241018_2000_359072.8438W_72127.0625S_v326d.bin.zip").touch()
+    targets = core.load_targets()
+    core.scan_legacy_files(targets, pd.Timestamp("2024-10-01"), tmp_path)
+    marked = {target["code"] for target in targets if target["valid_times"]}
+    assert marked == {"BR-CG3", "BR-CG4"}

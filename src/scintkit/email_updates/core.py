@@ -81,13 +81,15 @@ def scan_legacy_files(plot_targets, cutoff, base_dir):
             continue
 
         version = "SC2" if "scintpi2" in path.lower() else "SC3"
-        best, best_dist = None, MAX_MATCH_DEGREES
-        for target in plot_targets:
-            dist = np.hypot(lat - target["lat"], lon - target["lon"])
-            if dist <= best_dist and target["version"] == version:
-                best, best_dist = target, dist
-        if best:
-            best["valid_times"].add(day)
+        distances = {i: np.hypot(lat - target["lat"], lon - target["lon"])
+                     for i, target in enumerate(plot_targets) if target["version"] == version}
+        nearest = min(distances.values(), default=np.inf)
+        if nearest > MAX_MATCH_DEGREES:
+            continue
+        # Receivers registered at the same coordinates cannot be told apart, so each of them is marked.
+        for i, distance in distances.items():
+            if distance == nearest:
+                plot_targets[i]["valid_times"].add(day)
 
 
 def scan_sc4_files(plot_targets, cutoff, base_dir):
