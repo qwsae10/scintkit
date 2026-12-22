@@ -25,6 +25,7 @@ def test_repair_discontinuities_preserves_valid_blocks_after_gaps():
 def test_carrier_tec_survives_missing_first_phase_pair():
     frame = pd.DataFrame(
         {
+            "datetime": pd.date_range("2024-01-01", periods=4, freq="s"),
             "prn": ["G15"] * 4,
             "cph1": [1.0, 2.0, 3.0, 4.0],
             "cph2": [np.nan, 1.5, 2.5, 3.5],
@@ -44,6 +45,7 @@ def test_carrier_tec_survives_missing_first_phase_pair():
 def test_zero_pseudorange_is_treated_as_missing():
     frame = pd.DataFrame(
         {
+            "datetime": pd.date_range("2024-01-01", periods=3, freq="s"),
             "prn": ["C21"] * 3,
             "cph1": [1.0, 2.0, 3.0],
             "cph2": [1.0, 2.0, 3.0],
