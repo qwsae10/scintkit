@@ -37,7 +37,7 @@ def compute_s4(snr):
     snr = snr.dropna()
     if len(snr) == 0:
         return np.nan
-    lin_snr = 10 ** (snr / 10)
+    lin_snr = 10 ** (snr.astype(float) / 10)
     mean = np.mean(lin_snr)
     std = np.std(lin_snr)
     return std / mean if ((mean > 0) & (np.min(snr) != 0)) else np.nan
@@ -48,7 +48,7 @@ def compute_s4_corrected(snr):
     snr = snr.dropna()
     if len(snr) == 0:
         return np.nan
-    lin_snr = 10 ** (snr / 10)
+    lin_snr = 10 ** (snr.astype(float) / 10)
     mean = np.mean(lin_snr)
     std = np.std(lin_snr)
     if mean <= 0:
