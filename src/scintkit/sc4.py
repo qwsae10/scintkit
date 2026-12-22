@@ -70,11 +70,6 @@ GLONASS_FDMA_MHZ = {"GLO_L1CA": (GLONASS_L1_MHZ, GLONASS_L1_STEP_MHZ),
 GLONASS_FREQNR_OFFSET = 8  # SBF FreqNr = k + 8
 
 
-def parse_sc4_name(path):
-    """``(station prefix, start time)`` from an SBF file name, or None. Time is GPS (receiver) time."""
-    return sbf_name(path)
-
-
 def sc4_prefixes():
     """SC4 station prefixes from the bundled station registry."""
     prefixes = load_station_codes()["SC4 Prefix"].dropna()
@@ -83,7 +78,7 @@ def sc4_prefixes():
 
 def is_sc4_file(path):
     """True for a raw SC4 SBF file: registered station prefix and ``<prefix><doy><h><mm>.<yy>_`` name."""
-    parsed = parse_sc4_name(path)
+    parsed = sbf_name(path)
     return parsed is not None and parsed[0] in sc4_prefixes()
 
 
@@ -262,7 +257,7 @@ def convert_sc4_to_lvl0(path, out_dir, bin2asc=None, work_dir=None, overwrite=Fa
     directory under ``work_dir`` (system default if None) and is removed.
     """
     path = Path(path)
-    if parse_sc4_name(path) is None:
+    if sbf_name(path) is None:
         raise ValueError(f"not an SC4 SBF file name: {path.name}")
     out = output_path(path, out_dir, "lvl0")
     if os.path.exists(out) and not overwrite:
