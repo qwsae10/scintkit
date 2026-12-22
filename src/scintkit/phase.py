@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 def repair_discontinuities_pos(vec, fs, threshold=1, svid=None):
     """Remove steps larger than ``threshold`` from a series sampled at ``fs`` Hz.
 
-    Returns ``(repaired, slip_mask, n_slips)``. Missing samples stay missing, and
+    Returns ``(repaired, slip_mask, too_many_slips)``. Missing samples stay missing, and
     a step across them is treated like a step between adjacent samples. A series
     with too many slips is returned as is.
     """
@@ -33,7 +33,7 @@ def repair_discontinuities_pos(vec, fs, threshold=1, svid=None):
     y = vec.dropna()
     slip_mask = pd.Series(False, index=vec.index)
     if y.empty:
-        return vec, slip_mask, 0
+        return vec, slip_mask, False
 
     window = int(REPAIR_WINDOW_S * fs)
     delt = y.diff()
@@ -51,12 +51,12 @@ def repair_discontinuities_pos(vec, fs, threshold=1, svid=None):
 
     if n_slips / len(vec) > MAX_SLIP_FRACTION and len(vec) > 10:
         logger.debug("many cycle slips for %s: %d/%d", svid, n_slips, len(vec))
-        return vec, slip_mask, n_slips
+        return vec, slip_mask, True
 
     increments = delt.where(good).iloc[1:].interpolate(limit_direction="both").fillna(0.0)
     repaired = y.copy()
     repaired.iloc[1:] = y.iloc[0] + increments.cumsum()
-    return repaired.reindex(vec.index), slip_mask, n_slips
+    return repaired.reindex(vec.index), slip_mask, False
 
 
 def filter_signal_cascaded(x, f_N=HIGHPASS_CUTOFF_HZ, fs=10):
@@ -109,7 +109,7 @@ def highpass_phase(df, fs, in_col="cph1", out_col="detrended_cph1", tr=CYCLE_SLI
 
         # Interpolate across missing samples so the filter sees a continuous arc.
         phase_rad = pd.Series(phase).interpolate(limit_direction="both") * 2 * np.pi
-        repaired, cycleslips, _ = repair_discontinuities_pos(phase_rad, fs=fs, threshold=tr, svid=prn)
+        repaired, cycleslips, too_many_slips = repair_discontinuities_pos(phase_rad, fs=fs, threshold=tr, svid=prn)
 
         filtered = np.asarray(
             filter_signal_cascaded(repaired.to_numpy(dtype=float), f_N=f_N, fs=fs), dtype=float
@@ -120,7 +120,8 @@ def highpass_phase(df, fs, in_col="cph1", out_col="detrended_cph1", tr=CYCLE_SLI
 
         df.iloc[pos, out_loc] = filtered
         df.iloc[pos, slip_loc] = slip_mask
-        df.iloc[pos, mask_loc] = make_edge_gap_mask(time_all[pos], phase, fs=fs)
+        # A phase that could not be repaired is flagged like an unsettled filter, for the whole file.
+        df.iloc[pos, mask_loc] = True if too_many_slips else make_edge_gap_mask(time_all[pos], phase, fs=fs)
 
     return df
 

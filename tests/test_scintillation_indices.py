@@ -76,3 +76,14 @@ def test_one_cycle_slip_does_not_change_the_detrended_phase():
     settled = ~a["edgegap_mask_cph1"]
     difference = (a["detrended_noclk_cph1"] - b["detrended_noclk_cph1"])[settled]
     assert difference.abs().max() < 0.05
+
+
+def test_a_phase_with_too_many_slips_is_flagged():
+    df = _phase_frame()
+    rng = np.random.default_rng(0)
+    rows = df.index[df["prn"] == "G04"]
+    slipping = rng.choice(rows, len(rows) // 6, replace=False)
+    df.loc[slipping, "cph1"] += rng.integers(1, 50, len(slipping))
+    out = process_phases(df, FS)
+    flagged = out.groupby("prn")["edgegap_mask_cph1"].mean()
+    assert flagged["G04"] == 1 and flagged["G03"] < 1

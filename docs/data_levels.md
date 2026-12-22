@@ -98,6 +98,8 @@ true.
    has not settled in this interval.
 2. More than 10 of the `fs × 60` expected phase samples are missing.
 3. The satellite is GLONASS.
+4. More than 20% of the satellite's phase samples in the file look like cycle
+   slips. The slips are then not removed.
 
 `s4_quality_flag` is set to 1 when fewer than 80% of the `fs × 60` expected
 amplitude samples are present.
