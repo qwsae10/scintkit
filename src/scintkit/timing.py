@@ -190,6 +190,34 @@ def _face_value_gaps(times, period):
     return missing
 
 
+def _missing_epoch_steps(offset, period):
+    """Slots to skip at each epoch where the median ``offset`` (ns) steps by whole periods; zero elsewhere."""
+    n, window = len(offset), ROW_ORDER_WINDOW_EPOCHS
+    k = np.arange(n)
+    trailing = pd.Series(offset).rolling(window, min_periods=1).median().to_numpy()
+    before = np.r_[trailing[0], trailing[:-1]]  # median of the window that ends just before each epoch
+    after = trailing[np.minimum(k + window - 1, n - 1)]  # and of the window that starts at it
+    step = np.rint((after - before) / period).astype(np.int64)
+    # a median of a few epochs at either end of the file is one rounding error, not a level
+    step[(np.minimum(k, n - k) < ROW_ORDER_MIN_SIDE_EPOCHS)] = 0
+    found = np.flatnonzero(step)
+    # Largest steps first; each claims one window on either side. The step goes where
+    # the offsets before it fit the level before and those after it the level after.
+    # Steps are signed: where two gaps lie within a window of each other the first
+    # pass skips too many slots at one of them, and the next pass takes them back.
+    change = np.zeros(n, dtype=np.int64)
+    free = np.ones(n, dtype=bool)
+    for peak in found[np.argsort(-np.abs(after - before)[found], kind="stable")]:
+        if not free[peak]:
+            continue
+        free[max(peak - window, 0):peak + window] = False
+        a, b = max(peak - window // 2, 0), min(peak + window // 2 + 1, n)
+        early = np.r_[0, np.cumsum(np.abs(offset[a:b] - before[peak]))]
+        late = np.r_[0, np.cumsum(np.abs(offset[a:b] - after[peak])[::-1])][::-1]
+        change[min(a + int(np.argmin(early + late)), n - 1)] = step[peak]
+    return change
+
+
 def _slots_from_stamps(stamps, period, clock_free=False):
     """``(slots, share)``: row-order slots (multiples of ``period`` ns) for ``stamps`` (ns, one per epoch), and the
     share of epochs whose stamp lies within the float32 rounding (plus CLOCK_ERROR_S) of its slot. ``clock_free``:
@@ -215,29 +243,9 @@ def _slots_from_stamps(stamps, period, clock_free=False):
     gaps = np.cumsum(_face_value_gaps(stamps, period))
     offset -= gaps * period
     for _ in range(MAX_GAP_PASSES):
-        trailing = pd.Series(offset).rolling(window, min_periods=1).median().to_numpy()
-        before = np.r_[trailing[0], trailing[:-1]]  # median of the window that ends just before each epoch
-        after = trailing[np.minimum(k + window - 1, n - 1)]  # and of the window that starts at it
-        step = np.rint((after - before) / period).astype(np.int64)
-        # a median of a few epochs at either end of the file is one rounding error, not a level
-        step[(np.minimum(k, n - k) < ROW_ORDER_MIN_SIDE_EPOCHS)] = 0
-        found = np.flatnonzero(step)
-        if not found.size:
+        change = _missing_epoch_steps(offset, period)
+        if not change.any():
             break
-        # Largest steps first; each claims one window on either side. The step goes where
-        # the offsets before it fit the level before and those after it the level after.
-        # Steps are signed: where two gaps lie within a window of each other the first
-        # pass skips too many slots at one of them, and the next pass takes them back.
-        change = np.zeros(n, dtype=np.int64)
-        free = np.ones(n, dtype=bool)
-        for peak in found[np.argsort(-np.abs(after - before)[found], kind="stable")]:
-            if not free[peak]:
-                continue
-            free[max(peak - window, 0):peak + window] = False
-            a, b = max(peak - window // 2, 0), min(peak + window // 2 + 1, n)
-            early = np.r_[0, np.cumsum(np.abs(offset[a:b] - before[peak]))]
-            late = np.r_[0, np.cumsum(np.abs(offset[a:b] - after[peak])[::-1])][::-1]
-            change[min(a + int(np.argmin(early + late)), n - 1)] = step[peak]
         gaps += np.cumsum(change)
         offset -= np.cumsum(change) * period
     else:
